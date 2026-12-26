@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 type O = Record<string, unknown>;
 export const SKU = '05e9a617-0261-4cee-bb44-138d3ef5d965', GLOBAL = '62e90394-69f5-4237-9190-012177145e10';
-export interface FakeGraph { url: string; users: Map<string, O>; groups: Map<string, O>; members: Map<string, Set<string>>; deleted: Map<string, O>; log: string[]; /** The next requests answer that there are too many. */ busy: number; /** New objects take these many requests to appear. */ lag: number; leaked: boolean; close(): void }
+export interface FakeGraph { url: string; users: Map<string, O>; groups: Map<string, O>; members: Map<string, Set<string>>; deleted: Map<string, O>; log: string[]; mails: O[]; /** The next requests answer that there are too many. */ busy: number; /** New objects take these many requests to appear. */ lag: number; leaked: boolean; close(): void }
 export async function fakeGraph(people = 30): Promise<FakeGraph> {
   const old = new Date(Date.now() - 400 * 864e5).toISOString(), now = new Date().toISOString(), users = new Map<string, O>(), groups = new Map<string, O>(), devices = new Map<string, O>(), members = new Map<string, Set<string>>(), deleted = new Map<string, O>(), codes = new Map<string, string>(), late = new Map<string, number>();
   const lic = (group: string | null = null) => ({ assignedLicenses: [{ skuId: SKU, disabledPlans: [] }], licenseAssignmentStates: [{ skuId: SKU, assignedByGroup: group, disabledPlans: [], state: 'Active', error: 'None' }] });
@@ -16,7 +16,7 @@ export async function fakeGraph(people = 30): Promise<FakeGraph> {
   user({ displayName: 'Dora Baja', userPrincipalName: 'dora@demo.test', accountEnabled: false, signInActivity: undefined, ...lic() }); for (let i = users.size; i < people; i++) user({ displayName: `Persona ${i}`, userPrincipalName: `p${i}@demo.test`, department: i % 2 ? 'Ventas' : 'TI' });
   group({ displayName: 'Finanzas', description: 'Equipo de finanzas' }, [ana['id'] as string]); group({ displayName: 'Todos MX', groupTypes: ['DynamicMembership'], membershipRule: 'user.country -eq "MX"' }, [ana['id'] as string]); group({ displayName: 'Proyecto Norte', groupTypes: ['Unified'], mailEnabled: true, securityEnabled: false, visibility: 'Public', mail: 'norte@demo.test' }, [ana['id'] as string]); group({ displayName: 'Vacío' }); group({ displayName: 'Del dominio', onPremisesSyncEnabled: true });
   for (const [n, os, ok] of [['LAP-ANA', 'Windows', true], ['IPHONE-7', 'iOS', false]] as const) { const id = randomUUID(); devices.set(id, { id, displayName: n, operatingSystem: os, operatingSystemVersion: '10', accountEnabled: true, isManaged: ok, isCompliant: ok, trustType: 'AzureAd', approximateLastSignInDateTime: ok ? now : old }); }
-  const out: FakeGraph = { url: '', users, groups, members, deleted, log: [], busy: 0, lag: 0, leaked: false, close: () => { srv.close(); srv.closeAllConnections(); } };
+  const out: FakeGraph = { url: '', users, groups, members, deleted, log: [], mails: [], busy: 0, lag: 0, leaked: false, close: () => { srv.close(); srv.closeAllConnections(); } };
   const kindOf = (id: string) => users.has(id) ? { '@odata.type': '#microsoft.graph.user', ...users.get(id) } : groups.has(id) ? { '@odata.type': '#microsoft.graph.group', ...groups.get(id) } : { '@odata.type': '#microsoft.graph.device', ...devices.get(id) };
   const err = (status: number, code: string, message = code) => ({ status, body: { error: { code, message } } as O });
   const answer = (method: string, url: string, body: O): { status: number; body?: O; location?: string } => {
@@ -52,6 +52,7 @@ export async function fakeGraph(people = 30): Promise<FakeGraph> {
       if (m.has(who)) return err(400, 'Request_BadRequest', "One or more added object references already exist for the following modified properties: 'members'."); m.add(who); return { status: 204 };
     }
     if (sub === 'assignLicense') { const add = body['addLicenses'] as O[], del = body['removeLicenses'] as string[]; if (add.length && !o['usageLocation']) return err(400, 'Request_BadRequest', 'License assignment cannot be done for user with invalid usage location.'); Object.assign(o, add.length ? lic() : del.length ? { assignedLicenses: [], licenseAssignmentStates: [] } : {}); return { status: 200, body: o }; }
+    if (sub === 'sendMail') { out.mails.push(body); return { status: 202 }; }
     if (sub === 'revokeSignInSessions') return { status: 200, body: { value: true } };
     if (method === 'PATCH') { if (o['onPremisesSyncEnabled']) return err(400, 'Request_BadRequest', 'Unable to update the specified properties for on-premises mastered Directory Sync objects'); const { passwordProfile, ...rest } = body; if (passwordProfile) o['_password'] = (passwordProfile as O)['password']; Object.assign(o, rest); return { status: 204 }; }
     if (method === 'DELETE') { all.delete(oid); deleted.set(oid, { ...o, deletedDateTime: now }); return { status: 204 }; }

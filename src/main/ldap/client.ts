@@ -1,8 +1,14 @@
+import { createHash } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 import { Reader, sizeOf, Writer } from './ber.ts';
 import { parseFilter, writeFilter, type Filter } from './filter.ts';
 import { authenticate, negotiate, type Sealer } from './ntlm.ts';
+
+type Reply = (b: Buffer | null, e?: Error) => void;
+/** A sign-in made by Windows with the account that opened its session. */
+export interface SignIn { step(token: Buffer): Promise<{ done: boolean; token: Buffer }>; wrap(b: Buffer, f: Reply): void; unwrap(b: Buffer, f: Reply): void; free(): void }
+export type SignInWith = (spn: string, seal: boolean, binding: Buffer) => Promise<SignIn>;
 
 export type Scope = 'base' | 'one' | 'sub';
 export interface Control { oid: string; critical?: boolean; value?: Buffer }
@@ -41,11 +47,13 @@ function readControls(r: Reader): Control[] {
 /** One authenticated connection. Many operations can be in flight at the same time. */
 export class LdapClient {
   private sock!: net.Socket;
-  private buf: Buffer[] = []; private held = 0;
-  private plain: Buffer = Buffer.alloc(0);
+  /** Pieces of the message that is arriving, and how long it will be. */
+  private buf: Buffer[] = []; private held = 0; private need = 0;
+  /** The same for the encrypted frames that carry those messages. */
+  private frames: Buffer[] = []; private framed = 0; private frame = 0;
   private waiting = new Map<number, Waiting>();
   private id = 0;
-  private sealer?: Sealer;
+  private sealer?: Pick<SignIn, 'wrap' | 'unwrap'>; private session?: SignIn;
   closed = false;
   onClose?: () => void;
   private constructor(readonly opts: ConnectOpts) {}
@@ -95,7 +103,7 @@ export class LdapClient {
   private end(e: Error): void {
     if (this.closed) return;
     this.closed = true;
-    this.sock.destroy();
+    this.sock.destroy(); this.session?.free();
     for (const w of this.waiting.values()) w.fail(e);
     this.waiting.clear();
     this.onClose?.();
@@ -106,34 +114,30 @@ export class LdapClient {
   private write(b: Buffer): void {
     if (this.closed) throw new Error('The server closed the connection');
     if (!this.sealer) { this.sock.write(b); return; }
-    for (let i = 0; i < b.length; i += 65000) { const x = this.sealer.wrap(b.subarray(i, i + 65000)), h = Buffer.alloc(4); h.writeUInt32BE(x.length); this.sock.write(Buffer.concat([h, x])); }
+    for (let i = 0; i < b.length; i += 65000) { this.sealer.wrap(b.subarray(i, i + 65000), (x, e) => { if (this.closed) return; if (!x) { this.end(e!); return; } const h = Buffer.alloc(4); h.writeUInt32BE(x.length); this.sock.write(Buffer.concat([h, x])); }); }
   }
   private feed(d: Buffer): void {
-    if (this.sealer) {
-      this.buf.push(d); this.held += d.length;
-      if (this.held < 4) return;
-      let b = this.buf.length > 1 ? Buffer.concat(this.buf) : this.buf[0]!;
-      const out: Buffer[] = [];
-      while (b.length >= 4) { const n = b.readUInt32BE(0); if (n > 64 << 20) throw new Error('Broken encrypted message'); if (b.length < 4 + n) break; out.push(this.sealer.unwrap(b.subarray(4, 4 + n))); b = b.subarray(4 + n); }
-      this.buf = b.length ? [b] : []; this.held = b.length;
-      if (!out.length) return;
-      d = Buffer.concat(out);
-      this.plain = this.plain.length ? Buffer.concat([this.plain, d]) : d;
-    } else {
-      // Large answers arrive in many pieces: join them only once the whole message is here.
-      this.buf.push(d); this.held += d.length;
-      if (this.need && this.held < this.need) return;
-      this.plain = this.buf.length > 1 ? Buffer.concat(this.buf) : this.buf[0]!;
-      this.buf = []; this.held = 0; this.need = 0;
+    if (!this.sealer) { this.take(d); return; }
+    this.frames.push(d); this.framed += d.length;
+    if (this.framed < this.frame || this.framed < 4) return;
+    let b = this.frames.length > 1 ? Buffer.concat(this.frames) : this.frames[0]!; this.frame = 0;
+    while (b.length >= 4) {
+      const n = b.readUInt32BE(0); if (n > 64 << 20) throw new Error('Broken encrypted message');
+      if (b.length < 4 + n) { this.frame = 4 + n; break; }
+      this.sealer.unwrap(b.subarray(4, 4 + n), (x, e) => { if (this.closed) return; try { if (!x) throw e!; this.take(x); } catch (err) { this.end(err as Error); } }); b = b.subarray(4 + n);
     }
+    this.frames = b.length ? [b] : []; this.framed = b.length;
+  }
+  /** Large answers arrive in many pieces: they are joined only once the whole message is here. */
+  private take(d: Buffer): void {
+    this.buf.push(d); this.held += d.length;
+    if (this.held < this.need) return;
+    const b = this.buf.length > 1 ? Buffer.concat(this.buf) : this.buf[0]!; this.buf = []; this.held = 0; this.need = 0;
     let at = 0;
-    for (let n = sizeOf(this.plain, at); n; n = sizeOf(this.plain, at)) { this.message(this.plain.subarray(at, at + n)); at += n; }
-    const rest = this.plain.subarray(at);
-    if (this.sealer) { this.plain = Buffer.from(rest); return; }
-    this.plain = Buffer.alloc(0);
+    for (let n = sizeOf(b, at); n; n = sizeOf(b, at)) { this.message(b.subarray(at, at + n)); at += n; }
+    const rest = b.subarray(at);
     if (rest.length) { this.buf = [rest]; this.held = rest.length; this.need = expected(rest); }
   }
-  private need = 0;
   private message(b: Buffer): void {
     const m = new Reader(b).seq(), id = m.int(), op = m.next();
     const w = this.waiting.get(id);
@@ -184,7 +188,24 @@ export class LdapClient {
     const { token, sealer } = authenticate(t1, a.creds, user, domain, password, this.opts.host);
     const b = await step(token);
     if (b.code) throw new LdapError(b.code, b.detail);
-    this.sealer = sealer; this.buf = []; this.held = 0; this.plain = Buffer.alloc(0);
+    this.seal(direct(sealer));
+  }
+  private seal(s: Pick<SignIn, 'wrap' | 'unwrap'>): void { this.sealer = s; this.buf = []; this.held = 0; this.need = 0; }
+  /** Enters with the session of Windows. Inside TLS the sign-in is tied to its certificate; outside, everything after it travels encrypted. */
+  async bindSession(start: SignInWith): Promise<void> {
+    const cert = this.sock instanceof tls.TLSSocket ? this.sock.getPeerCertificate().raw : undefined;
+    const s = this.session = await start(`ldap/${this.opts.servername ?? this.opts.host}`, !cert, cert ? endPoint(cert) : Buffer.alloc(0));
+    for (let i = 0, token: Buffer = Buffer.alloc(0), over = false; i < 10; i++) {
+      const mine = await s.step(token);
+      if (over) { if (!mine.done) break; if (!cert) this.seal(s); return; }
+      const r = await this.call(w => w.seq(x => { x.int(3); x.str(''); x.seq(y => { y.str('GSS-SPNEGO'); y.str(mine.token); }, 0xa3); }, 0x60), [], 30000);
+      if (r.code && r.code !== 14) throw new LdapError(r.code, r.detail);
+      over = !r.code; token = r.creds ?? Buffer.alloc(0);
+      if (over && !token.length) { if (!mine.done) break; if (!cert) this.seal(s); return; }
+      // The server repeats an empty answer when it already has all it needs.
+      if (over && mine.done) { if (!cert) this.seal(s); return; }
+    }
+    throw new Error('The server did not finish the sign-in with Windows');
   }
 
   /** Streams every match, page by page, so size limits of the server never cut a result short. */
@@ -243,6 +264,14 @@ export class LdapClient {
   async extended(oid: string, value?: Buffer): Promise<Buffer | undefined> { return (await this.must(w => w.seq(x => { x.str(oid, 0x80); if (value) x.str(value, 0x81); }, 0x77))).value; }
   /** Password change for servers other than Active Directory (RFC 3062). */
   async setPassword(dn: string, password: string): Promise<void> { await this.extended(OID.passwd, new Writer().seq(w => { w.str(dn, 0x80); w.str(password, 0x82); }).done()); }
+}
+const direct = (s: Sealer): Pick<SignIn, 'wrap' | 'unwrap'> => ({ wrap: (b, f) => f(s.wrap(b)), unwrap: (b, f) => f(s.unwrap(b)) });
+/** What identifies the server certificate inside a sign-in (RFC 5929): its hash with the algorithm it was signed with, SHA-256 at least. */
+export function endPoint(cert: Buffer): Buffer {
+  const r = new Reader(cert).seq(); r.next();
+  const alg = r.next().body.toString('hex');
+  const hash = /2a864886f70d01010c|2a8648ce3d040303|608648016503040202/.test(alg) ? 'sha384' : /2a864886f70d01010d|2a8648ce3d040304|608648016503040203/.test(alg) ? 'sha512' : 'sha256';
+  return Buffer.concat([Buffer.from('tls-server-end-point:'), createHash(hash).update(cert).digest()]);
 }
 function expected(b: Buffer): number {
   if (b.length < 6) return 0;

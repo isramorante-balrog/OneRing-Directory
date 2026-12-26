@@ -1,3 +1,4 @@
+import { WinHost } from '../../src/main/win/index.ts';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { LdapClient } from '../../src/main/ldap/client.ts';
 import { Reader, sizeOf, Writer } from '../../src/main/ldap/ber.ts';
@@ -22,7 +23,7 @@ test('many operations at once on one connection', async () => {
   expect(l.every((e, i) => e?.attrs['uid']?.[0]?.toString() === `p${i + 1}`)).toBe(true); expect(await c.read('uid=nobody,ou=people,dc=demo,dc=test')).toBeNull(); await c.unbind();
 });
 test('searches that overlap do not mix their pages, even one inside another', async () => {
-  const d = new Directory(newConn({ hosts: ['127.0.0.1'], port: f.port, security: 'plain', username: 'cn=admin', password: 'secreta', pageSize: 200 }), { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {} }), o = { base: 'dc=demo,dc=test', filter: '(objectClass=inetOrgPerson)' };
+  const d = new Directory(newConn({ hosts: ['127.0.0.1'], port: f.port, security: 'plain', username: 'cn=admin', password: 'secreta', pageSize: 200 }), { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {}, win: new WinHost() }), o = { base: 'dc=demo,dc=test', filter: '(objectClass=inetOrgPerson)' };
   expect((await Promise.all(Array.from({ length: 12 }, () => d.all(o)))).map(l => l.length)).toEqual(Array(12).fill(2500));
   let n = 0; for await (const p of d.search({ ...o, pageSize: 1000 })) n += p.length + (await d.all(o)).length; expect(n).toBe(2500 * 4);
   await d.close();

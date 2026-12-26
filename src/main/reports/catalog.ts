@@ -13,6 +13,8 @@ export interface Def {
   need: string[];
   /** Reports that one search cannot answer. The name of a function in special.ts. */
   special?: string; deleted?: boolean;
+  /** Needs what only Windows can do. */
+  win?: boolean;
 }
 
 const bit = (b: number) => `(userAccountControl:1.2.840.113556.1.4.803:=${b})`;
@@ -23,10 +25,10 @@ const ago = (d = 0) => toFileTime(Date.now() - d * 864e5), ahead = (d = 0) => to
 const days = (value: number, es = 'Días', en = 'Days'): Param => ({ key: 'days', es, en, value });
 
 const USER = 'name sam upn mail dept title enabled lastLogon ou', ACC = 'name sam enabled dept manager lastLogon pwdSet created ou', PW = 'name sam enabled pwdSet pwdAge pwdExpires neverExpires lastLogon ou', GR = 'cn groupType members managedBy desc created changed ou', PC = 'cn host os osVer enabled lastLogon lastLogonAge managedBy ou', SV = 'name sam enabled spn pwdSet pwdAge lastLogon encTypes desc ou';
-type Opt = Partial<Pick<Def, 'base' | 'keep' | 'special' | 'deleted'>> & { p?: Param[]; need?: string; any?: boolean };
+type Opt = Partial<Pick<Def, 'base' | 'keep' | 'special' | 'deleted' | 'win'>> & { p?: Param[]; need?: string; any?: boolean };
 const D: Def[] = [];
 const add = (cat: string) => (id: string, es: string, en: string, des: string, den: string, tags: string, filter: string | ((p: P) => string), cols: string, o: Opt = {}) => {
-  D.push({ id, cat, es, en, des, den, tags: tags.split(' ').filter(Boolean), ad: !o.any, params: o.p ?? [], base: o.base ?? 'domain', filter: typeof filter === 'string' ? () => filter : filter, cols: cols.split(' '), keep: o.keep, need: (o.need ?? '').split(' ').filter(Boolean), special: o.special, deleted: o.deleted });
+  D.push({ id, cat, es, en, des, den, tags: tags.split(' ').filter(Boolean), ad: !o.any, params: o.p ?? [], base: o.base ?? 'domain', filter: typeof filter === 'string' ? () => filter : filter, cols: cols.split(' '), keep: o.keep, need: (o.need ?? '').split(' ').filter(Boolean), special: o.special, deleted: o.deleted, win: o.win });
 };
 
 /* ---------- users ---------- */
@@ -192,11 +194,20 @@ h('chg-users', 'Usuarios modificados', 'Modified users', '', '', 'sox part11 hip
 h('chg-disabled', 'Deshabilitados recientemente', 'Recently disabled', 'Fecha exacta según los datos de replicación.', 'Exact date from replication data.', 'sox pci iso part11 hipaa nist bank pharma edu', p => and(U, OFF, since('whenChanged')(p)), 'name sam disabledAt lastLogon manager ou', { p: [days(30)], special: 'disabledAt' });
 h('chg-groups-new', 'Grupos nuevos', 'New groups', '', '', 'sox iso part11 bank pharma', p => and(G, since('whenCreated')(p)), GR, { p: [days(30)] });
 h('chg-groups', 'Grupos modificados', 'Modified groups', '', '', 'sox pci part11 bank pharma', p => and(G, since('whenChanged')(p)), GR, { p: [days(7)] });
-h('chg-membership', 'Altas y bajas en grupos', 'Group joins and removals', 'Una fila por movimiento, con fecha. No dice quién lo hizo: eso está en el registro de seguridad del controlador.', 'One row per movement, with its date. It does not say who did it: that is in the security log of the domain controller.', 'sox pci iso part11 hipaa bank pharma', p => and(G, since('whenChanged')(p)), '', { p: [days(30)], special: 'memberChanges' });
+h('chg-membership', 'Altas y bajas en grupos', 'Group joins and removals', 'Una fila por movimiento, con fecha. Quién lo hizo está en Quién cambió grupos, si la app corre en Windows.', 'One row per movement, with its date. Who did it is in Who changed groups, when the app runs on Windows.', 'sox pci iso part11 hipaa bank pharma', p => and(G, since('whenChanged')(p)), '', { p: [days(30)], special: 'memberChanges' });
 h('chg-deleted', 'Objetos borrados', 'Deleted objects', 'Lo que todavía se puede ver en la papelera o como lápida.', 'What can still be seen in the recycle bin or as tombstones.', 'sox iso part11 hipaa gdpr bank pharma', '(&(isDeleted=TRUE)(!(isCriticalSystemObject=TRUE)))', 'cn kind sam changed lastParent', { deleted: true });
 h('chg-ou', 'Unidades organizativas nuevas o modificadas', 'New or modified organizational units', '', '', 'sox nist', p => `(&(objectClass=organizationalUnit)${since('whenChanged')(p)})`, 'cn created changed managedBy dn', { p: [days(30)] });
 h('chg-gpo', 'Directivas modificadas', 'Modified group policies', '', '', 'sox pci nist bank risk', p => `(&(objectClass=groupPolicyContainer)${since('whenChanged')(p)})`, 'displayName created changed versionNumber dn', { p: [days(30)] });
 h('chg-schema', 'Cambios en el esquema', 'Schema changes', '', '', 'nist risk', p => since('whenChanged')(p), 'cn kind created changed', { base: 'schema', p: [days(365)] });
+const who = (id: string, topic: string, es: string, en: string, des: string, den: string, tags: string, n = 7) => h(id, es, en, des, den, tags, '', '', { p: [days(n)], special: `who:${topic}`, win: true });
+who('who-all', 'all', 'Quién cambió qué', 'Who changed what', 'Todo lo que se hizo en el dominio con cualquier herramienta, según el registro de seguridad de cada controlador.', 'Everything done in the domain with any tool, from the security log of every controller.', 'sox pci iso part11 hipaa nist bank pharma edu');
+who('who-accounts', 'accounts', 'Quién cambió cuentas', 'Who changed accounts', 'Altas, bajas, bloqueos administrativos y cambios de usuarios y equipos, con su autor.', 'Users and computers created, deleted, enabled, disabled and changed, with who did it.', 'sox pci iso part11 hipaa nist bank pharma edu');
+who('who-groups', 'groups', 'Quién cambió grupos', 'Who changed groups', 'Quién agregó o quitó a cada miembro, y quién creó o borró cada grupo.', 'Who added or removed each member, and who created or deleted each group.', 'sox pci iso part11 hipaa nist bank pharma edu');
+who('who-passwords', 'passwords', 'Quién restableció contraseñas', 'Who reset passwords', 'Contraseñas puestas por otra persona y cambios propios.', 'Passwords set by someone else and own changes.', 'sox pci iso hipaa nist bank risk');
+who('who-lockouts', 'lockouts', 'Origen de los bloqueos', 'Where lockouts come from', 'Desde qué equipo se bloqueó cada cuenta y quién la desbloqueó.', 'Which computer locked each account and who unlocked it.', 'pci nist bank', 3);
+who('who-objects', 'objects', 'Quién cambió cada atributo', 'Who changed each attribute', 'Valor anterior y nuevo de cada atributo, objetos movidos y borrados. Necesita la auditoría de cambios del directorio.', 'Old and new value of each attribute, moved and deleted objects. It needs the auditing of directory changes.', 'sox iso part11 nist bank pharma', 3);
+who('who-policy', 'policy', 'Quién cambió directivas', 'Who changed policies', 'Directivas de grupo, del dominio y de auditoría, y si alguien vació el registro.', 'Group, domain and audit policies, and whether someone cleared the log.', 'sox pci iso nist bank risk', 30);
+who('who-failed', 'failed', 'Inicios de sesión fallidos', 'Failed sign-ins', 'Quién falló, desde dónde y por qué, según los controladores.', 'Who failed, from where and why, according to the controllers.', 'pci hipaa nist bank risk', 1);
 
 /* ---------- data quality ---------- */
 const q = add('quality');

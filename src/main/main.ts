@@ -3,12 +3,13 @@ import { promises as fs, unwatchFile, watchFile } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { uid, type Doc, type PromptReq, type PromptRes, type Rpc, type Schedule, type VaultStatus } from '../shared/types.ts';
+import { uid, type Doc, type MailSettings, type PromptReq, type PromptRes, type Rpc, type Schedule, type VaultStatus } from '../shared/types.ts';
 import type { CloudHost } from './cloud/graph.ts';
 import { emit, errText, type Peer } from './context.ts';
 import { discover, useSystemCertificates } from './directory.ts';
 import { Engine } from './engine.ts';
 import { csvCell, fileName, parseCsv } from './export.ts';
+import { whoTouched } from './logs.ts';
 import { Updates } from './updates.ts';
 import { exportBackup, importBackup, Vault } from './vault.ts';
 import { BrowserPeer, Web } from './web.ts';
@@ -32,8 +33,9 @@ const home = () => process.env.ORD_DATA_DIR ?? path.join(app.getPath('documents'
 const windows = new Set<BrowserWindow>();
 const peers = (): Peer[] => [...[...windows].filter(w => !w.isDestroyed()).map(w => w.webContents), ...web.peers];
 const need = (): Doc => { if (!vault.doc) throw new Error('The vault is locked'); return vault.doc; };
+const hide = ({ password, ...m }: MailSettings): MailSettings => ({ ...m, hasPassword: !!password });
 /** What the interface gets: everything except the passwords. */
-const redact = (d: Doc): Doc => ({ ...d, identity: d.identity && { pub: d.identity.pub }, tenants: d.tenants.map(({ secret, refresh, ...t }) => ({ ...t, hasSecret: !!secret, signedIn: !!refresh })), conns: d.conns.map(({ password, ...c }) => ({ ...c, hasPassword: !!password })) });
+const redact = (d: Doc): Doc => ({ ...d, identity: d.identity && { pub: d.identity.pub }, settings: { ...d.settings, mail: hide(d.settings.mail) }, tenants: d.tenants.map(({ secret, refresh, ...t }) => ({ ...t, hasSecret: !!secret, signedIn: !!refresh })), conns: d.conns.map(({ password, ...c }) => ({ ...c, hasPassword: !!password })) });
 async function commit(): Promise<Doc> {
   await vault.save();
   const d = redact(need());
@@ -116,6 +118,9 @@ const status = async (): Promise<VaultStatus> => {
   return { state: vault.doc ? 'open' : p.exists ? 'locked' : 'new', mode: p.mode, osAvailable: osAvailable(), path: vault.file };
 };
 
+/** The interface never had the password, so without a new one the old one stays, but only for the same server and user. */
+const ownMail = ({ hasPassword: _h, ...m }: MailSettings, old: MailSettings): MailSettings => ({ ...m, password: m.user ? m.password ?? (m.host === old.host && m.user === old.user ? old.password : undefined) : undefined });
+
 const handlers = new Map<string, (peer: Peer, ...a: never[]) => unknown>();
 function handle<K extends keyof Rpc>(ch: K, f: (peer: Peer, ...a: Parameters<Rpc[K]>) => Promise<ReturnType<Rpc[K]>> | ReturnType<Rpc[K]>): void {
   handlers.set(ch, f as never);
@@ -149,7 +154,7 @@ function wire(): void {
   handle('vault:changePassword', async (_p, mode, cur, next) => { need(); if (vault.mode === 'password' && !await vault.verify(cur)) throw new Error('WRONG_PASSWORD'); await vault.rewrap(mode, next); });
 
   handle('doc:get', () => redact(need()));
-  handle('doc:settings', (_p, s) => { const d = need(); if (s.approvals !== undefined && s.approvals !== d.settings.approvals) engine.approvals.reset(); d.settings = { ...d.settings, ...s }; d.settingsAt = Date.now(); return commit(); });
+  handle('doc:settings', (_p, s) => { const d = need(); if (s.approvals !== undefined && s.approvals !== d.settings.approvals) engine.approvals.reset(); if (s.mail) s = { ...s, mail: ownMail(s.mail, d.settings.mail) }; d.settings = { ...d.settings, ...s }; d.settingsAt = Date.now(); return commit(); });
   handle('doc:favorite', (_p, id, on) => { const d = need(); d.favorites = [...d.favorites.filter(x => x !== id), ...(on ? [id] : [])]; d.settingsAt = Date.now(); return commit(); });
   handle('doc:forget', (_p, h) => { delete need().trusted[h]; return commit(); });
   handle('doc:put', async (_p, list, item) => {
@@ -196,6 +201,8 @@ function wire(): void {
   handle('dir:find', (_p, t, c, k, n) => engine.find(t, c, k, n));
   handle('dir:acl', (_p, r) => engine.dir(r.conn).acl(r.dn, need().settings.lang === 'es'));
   handle('dir:meta', (_p, r) => engine.dir(r.conn).meta(r.dn));
+  handle('mail:test', (_p, to) => engine.mailTest(to));
+  handle('dir:who', async (_p, r, days) => { const d = engine.dir(r.conn); await d.open(); return whoTouched(d, r, days, need().settings.lang === 'es'); });
   handle('dir:secret', (_p, r, w) => engine.secret(r, w));
   handle('dir:nested', (_p, r, up) => engine.nested(r, up));
   handle('dir:schema', async (_p, c) => { await engine.dir(c).open(); return [...(await engine.dir(c).schema()).values()].map(a => ({ name: a.name, desc: a.desc, type: a.syntax, single: a.single })).sort((a, b) => a.name.localeCompare(b.name)); });
@@ -403,7 +410,7 @@ app.on('before-quit', e => {
   e.preventDefault(); quitting = true;
   // Pending writes finish before leaving.
   web.stop(false);
-  void lock().catch(() => {}).finally(() => app.quit());
+  void lock().catch(() => {}).finally(() => { engine.win.close(); app.quit(); });
 });
 
 void app.whenReady().then(async () => {

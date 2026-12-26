@@ -3,6 +3,7 @@ import { column, needs, type Env } from '../columns.ts';
 import { deletedControl, type Directory } from '../directory.ts';
 import { spanDays } from '../ad/values.ts';
 import { byFirst, type ResultSet, type Sets } from '../sets.ts';
+import { WinHost } from '../win/index.ts';
 import { byId, DEFS, type Def, type P } from './catalog.ts';
 import { SPECIAL, specialCols, split } from './special.ts';
 
@@ -16,7 +17,7 @@ export function customDef(c: CustomReport): Def {
   return { id: c.id, cat: 'mine', es: c.name, en: c.name, des: c.filter, den: c.filter, tags: [], ad: false, params: [], base: c.base || 'domain', filter: () => c.filter, cols: c.columns.length ? c.columns : ['cn', 'kind', 'dn'], need: [] };
 }
 export const infoOf = (d: Def, custom = false): ReportInfo => ({ id: d.id, cat: custom ? 'mine' : d.cat, es: d.es, en: d.en, descEs: d.des, descEn: d.den, ad: d.ad, params: d.params, tags: d.tags, custom });
-export const reportList = (mine: CustomReport[]): ReportInfo[] => [...mine.map(c => infoOf(customDef(c), true)), ...DEFS.map(d => infoOf(d))];
+export const reportList = (mine: CustomReport[]): ReportInfo[] => [...mine.map(c => infoOf(customDef(c), true)), ...DEFS.filter(d => !d.win || WinHost.available).map(d => infoOf(d))];
 
 /** Runs one report over one or many directories at once and joins the rows. */
 export function runReport(sets: Sets, id: string, dirs: Directory[], given: P, es: boolean, mine: CustomReport[], limit = 0): ResultSet {

@@ -2,7 +2,7 @@
 # It takes about half an hour, so it runs when the engine changes, by hand and once a month.
 name: Windows Server
 on:
-  push: { branches: [main], paths: ["test/windows/**", "test/lab/**", "src/main/**", ".github/workflows/windows-server.yml"] }
+  push: { branches: [main, 'v*'], paths: ["test/windows/**", "test/lab/**", "src/main/**", ".github/workflows/windows-server.yml"] }
   schedule: [{ cron: "0 9 1 * *" }]
   workflow_dispatch:
 permissions: { contents: read }
@@ -27,6 +27,13 @@ jobs:
             -v /mnt/vm:/storage -v "$PWD/test/windows:/oem" -v /tmp/shared:/shared \
             -p 127.0.0.5:389:389 -p 127.0.0.5:636:636 -p 127.0.0.5:8006:8006 dockurr/windows
       - run: npm ci
+      # The machine picks these up when it is ready, to try from inside what only Windows can do.
+      - name: Prepare the tests that run inside
+        run: |
+          npx esbuild test/windows/inside.ts --bundle --platform=node --target=node24 --loader:.cs=text --outfile=/tmp/inside.cjs
+          V=$(node -p process.version); curl -fsSLO "https://nodejs.org/dist/$V/win-x64/node.exe"
+          curl -fsSL "https://nodejs.org/dist/$V/SHASUMS256.txt" | grep ' win-x64/node.exe$' | sed 's# win-x64/# #' | sha256sum -c -
+          sudo cp node.exe /tmp/inside.cjs /tmp/shared/; sudo chmod a+r /tmp/shared/*
       - name: Wait for the domain
         run: |
           for i in $(seq 240); do [ -f /tmp/shared/name.txt ] && break; [ $((i % 20)) = 0 ] && docker logs --tail 2 dc; sleep 15; done
@@ -37,6 +44,11 @@ jobs:
       - run: sudo test/lab/lab.sh up
       - run: npm run test:lab
         env: { LAB_USERS: 1500, LAB_AD: 127.0.0.5 }
+      - name: What only Windows can do
+        if: always()
+        run: |
+          for i in $(seq 60); do [ -f /tmp/shared/inside.log ] && break; sleep 10; done; sleep 2
+          cat /tmp/shared/inside.log; grep -q '^all passed' /tmp/shared/inside.log
       - name: What happened inside
         if: failure()
         run: docker logs --tail 80 dc; ls -la /tmp/shared; cat /tmp/shared/*.log || true

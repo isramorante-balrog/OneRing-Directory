@@ -6,12 +6,15 @@ import { escapeBytes, escapeFilter } from './ldap/filter.ts';
 import { canonical, isUnder, nameOf, rdnOf, sameDn } from './ldap/dn.ts';
 import { LdapClient, LdapError, OID, type Control, type Entry, type Mod, type SearchOpts } from './ldap/client.ts';
 import { Writer } from './ldap/ber.ts';
+import { WinHost } from './win/index.ts';
 import { isRisky, parseSd, rightsOf, WELL_KNOWN } from './ad/sd.ts';
 import { Obj, sidBytes, guidText, sidText } from './ad/values.ts';
 
 export interface Host {
   trusted(host: string): string | undefined;
-  askTrust(conn: Conn, host: string, cert: tls.PeerCertificate, why: string, previous?: string): Promise<boolean>;
+  askTrust(conn: Conn | null, host: string, cert: tls.PeerCertificate, why: string, previous?: string): Promise<boolean>;
+  /** What only Windows can do. */
+  win: WinHost;
   askPassword(conn: Conn): Promise<{ username: string; password: string } | null>;
   changed(i: ConnInfo): void;
 }
@@ -85,6 +88,7 @@ export class Directory {
       const yes = await this.host.askTrust(this.conn, host, cert, why, known); if (yes) this.accepted.set(host, cert.fingerprint256); return yes;
     } });
     try {
+      if (this.conn.auth === 'session') { await c.bindSession((spn, seal, binding) => this.host.win.session(spn, undefined, seal, binding)); return c; }
       if (!this.secret && this.conn.username) {
         if (this.conn.password) this.secret = { username: this.conn.username, password: this.conn.password };
         else { const r = await this.host.askPassword(this.conn); if (!r) throw new Error('CANCELLED'); this.secret = r; }
@@ -245,6 +249,9 @@ export class Directory {
     if (nested && this.isAd) { const have = new Set(out.map(x => x.dn.toLowerCase())); for (const g of await this.all({ base: this.info.base!, filter: `(member:1.2.840.113556.1.4.1941:=${escapeFilter(o.dn)})`, attrs: ['objectClass'] })) if (!have.has(g.dn.toLowerCase())) out.push({ dn: g.dn, name: nameOf(g.dn), kind: 'group', nested: true }); }
     return out;
   }
+  /** The security log of one controller, with the same account as the connection. True when there were more than `max`. */
+  events(server: string, query: string, max: number, row: (xml: string) => void, signal?: AbortSignal, old = false): Promise<boolean> { return this.host.win.events(server, query, max, this.secret, row, signal, old); }
+  decrypt(blob: Buffer): Promise<Buffer> { return this.host.win.unprotect(blob, this.secret); }
   async domainControllers(): Promise<{ host: string; dn: string }[]> { return (await this.all({ base: this.info.base!, filter: '(&(objectCategory=computer)(|(primaryGroupID=516)(primaryGroupID=521)))', attrs: ['dNSHostName'] })).map(o => ({ dn: o.dn, host: o.str('dNSHostName') })); }
 }
 const names = (t: string): string[] => { const m = /NAME (?:'([^']+)'|\(([^)]*)\))/.exec(t); return m?.[1] ? [m[1]] : (m?.[2] ?? '').match(/[^\s']+/g) ?? []; };

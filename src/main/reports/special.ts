@@ -1,3 +1,4 @@
+import { deedCells, whoDid, WHO_COLS, type Topic } from '../logs.ts';
 import type { Cell, Col, ObjKind } from '../../shared/types.ts';
 import { deletedControl, replMeta, sdControl, type Directory } from '../directory.ts';
 import { canonical, nameOf, parentDn } from '../ldap/dn.ts';
@@ -139,6 +140,10 @@ export const SPECIAL: Record<string, Special> = {
       const g = await findGroup(x, r); if (!g) continue;
       for (const dn of [g.dn, ...await nestedGroups(x, g.dn)]) { if (done.has(low(dn))) continue; done.add(low(dn)); const o = await x.dir.read(dn, ['msDS-ReplValueMetaData', 'member']); if (o) noDates(x, o); if (o) for (const m of memberMoves(o, from)) x.emit(m.dn, 'other', false, [m.at, m.added ? T(x, 'Entró', 'Added') : T(x, 'Salió', 'Removed'), m.dn, nameOf(dn), canonical(parentDn(dn))]); }
     }
+  } },
+  who: { cols: WHO_COLS, async run(x) {
+    const { deeds, notes } = await whoDid(x.dir, x.arg as Topic, x.p.days ?? 7, x.es, { signal: x.set.abort.signal });
+    for (const d of deeds) x.emit(d.dn, d.kind, false, deedCells(d)); x.set.note = [x.set.note, ...notes].filter(Boolean).join('\n');
   } },
   memberChanges: { cols: MOVES, async run(x) {
     const from = x.env.now - (x.p.days ?? 30) * 864e5;

@@ -11,7 +11,7 @@ import { isRestore } from './Cloud.tsx';
 
 const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 export const newReport = (filter = '', columns: string[] = []): CustomReport => ({ id: uid(), name: '', category: 'mine', filter, columns: columns.length ? columns : ['name', 'sam', 'enabled', 'ou'], updatedAt: 0 });
-export const newSchedule = (reports: string[], name = ''): Schedule => ({ id: uid(), name, reports, conns: get().scope, formats: ['xlsx'], folder: '', params: {}, every: 'week', weekday: 1, monthday: 1, time: '08:00', on: true, updatedAt: 0 });
+export const newSchedule = (reports: string[], name = ''): Schedule => ({ id: uid(), name, reports, conns: get().scope, formats: ['xlsx'], folder: '', attach: true, params: {}, every: 'week', weekday: 1, monthday: 1, time: '08:00', on: true, updatedAt: 0 });
 export function Reports() {
   const all = useStore(s => s.reports), cur = useStore(s => s.report), fav = useStore(s => s.doc!.favorites), tenants = useStore(s => s.doc!.tenants.length), [cat, pick] = useState(() => get().reportCat ?? 'all'), [find, setFind] = useState(''), [sel, setSel] = useState<string[]>([]);
   useEffect(() => set({ reportCat: undefined }), []);

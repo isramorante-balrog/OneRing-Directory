@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, Search } from 'lucide-react';
 import type { Conn, ConnInfo, Security } from '../../shared/types.ts';
 import { portOf } from '../../shared/types.ts';
-import { call, explain, L } from '../bridge.ts';
+import { call, explain, L, platform } from '../bridge.ts';
 import { act, closeModal, fail, toast } from '../store.ts';
 import { Busy, Check, Dialog, Field, Seg } from '../ui/kit.tsx';
 
@@ -16,7 +16,8 @@ export function ConnDialog({ conn, isNew }: { conn: Conn; isNew: boolean }) {
   const [c, setC] = useState(conn), [hosts, setHosts] = useState(conn.hosts.join(', ')), [pw, setPw] = useState<string | undefined>(isNew ? '' : undefined), [res, setRes] = useState<ConnInfo | string | null>(null), [busy, setBusy] = useState(false), [more, setMore] = useState(false), [seen, setSeen] = useState<string[] | null>(null);
   const up = (p: Partial<Conn>) => { setC(x => ({ ...x, ...p })); setRes(null); };
   useEffect(() => { if (isNew && !conn.domain) void call('conn:localDomain').then(d => { if (d) setC(x => x.domain ? x : { ...x, domain: d }); }, () => {}); }, []);
-  const full = (): Conn => ({ ...c, hosts: hosts.split(/[\s,;]+/).filter(Boolean), name: c.name.trim() || c.domain || hosts.split(/[\s,;]+/)[0] || '', password: pw });
+  const win = c.auth === 'session', hint = win && c.security === 'sealed' ? ['Puerto 389 firmado y cifrado por Windows, sin necesidad de certificado. Solo Active Directory.', 'Port 389 signed and encrypted by Windows, no certificate needed. Active Directory only.'] as const : HINT[c.security];
+  const full = (): Conn => ({ ...c, hosts: hosts.split(/[\s,;]+/).filter(Boolean), name: c.name.trim() || c.domain || hosts.split(/[\s,;]+/)[0] || '', password: win ? '' : pw, ...(win ? { username: '' } : {}) });
   const ok = !!(c.domain.trim() || hosts.trim());
   const test = async () => { setBusy(true); setRes(null); try { setRes(await call('conn:test', full())); } catch (e) { setRes(explain(e)); } finally { setBusy(false); } };
   const save = async () => { await call('doc:put', 'conns', full()); closeModal(); call('conn:open', c.id).then(() => toast(L('Conectado', 'Connected')), fail); };
@@ -27,12 +28,13 @@ export function ConnDialog({ conn, isNew }: { conn: Conn; isNew: boolean }) {
       <Field label={L('Nombre para mostrar', 'Display name')}><input value={c.name} placeholder={c.domain} onChange={e => up({ name: e.target.value })} /></Field>
       <Field label={L('Entorno', 'Environment')}><Seg label={L('Entorno', 'Environment')} value={c.env} onChange={env => up({ env })} options={[['prod', L('Producción', 'Production')], ['test', L('Pruebas', 'Test')], ['dev', L('Desarrollo', 'Development')]]} /></Field>
     </div>
-    <Field label={L('Seguridad', 'Security')} wide hint={L(...HINT[c.security])} bad={c.security === 'plain'}><Seg label={L('Seguridad', 'Security')} value={c.security} onChange={security => up({ security, port: 0 })} options={[['ldaps', 'LDAPS'], ['starttls', 'StartTLS'], ['sealed', L('NTLM sellado', 'Sealed NTLM')], ['plain', L('Sin cifrar', 'Unencrypted')]]} /></Field>
-    <div className="grid">
+    <Field label={L('Seguridad', 'Security')} wide hint={L(hint[0], hint[1])} bad={c.security === 'plain'}><Seg label={L('Seguridad', 'Security')} value={c.security} onChange={security => up({ security, port: 0 })} options={[['ldaps', 'LDAPS'], ['starttls', 'StartTLS'], ['sealed', win ? L('Sellado', 'Sealed') : L('NTLM sellado', 'Sealed NTLM')], ...(win ? [] : [['plain', L('Sin cifrar', 'Unencrypted')] as [Security, string]])]} /></Field>
+    {(platform === 'win32' || win) && <Field label={L('Entrar con', 'Sign in with')} wide hint={win ? L('Usa Kerberos con la cuenta que abrió Windows, sin guardar contraseñas. Escribe el nombre completo de los servidores, no su dirección IP.', 'Uses Kerberos with the account that opened Windows, storing no passwords. Type the full name of the servers, not their IP address.') : undefined}><Seg label={L('Entrar con', 'Sign in with')} value={win ? 'session' : 'password'} onChange={v => up({ auth: v === 'session' ? 'session' : undefined, ...(v === 'session' && c.security === 'plain' ? { security: 'ldaps' as const, port: 0 } : {}) })} options={[['password', L('Usuario y contraseña', 'User and password')], ['session', L('Mi sesión de Windows', 'My Windows session')]]} /></Field>}
+    {!win && <><div className="grid">
       <Field label={L('Usuario', 'User')}><input value={c.username} placeholder={c.security === 'sealed' ? 'EMPRESA\\admin' : L('admin@empresa.local o un DN', 'admin@company.local or a DN')} spellCheck={false} autoComplete="off" onChange={e => up({ username: e.target.value })} /></Field>
       <Field label={L('Contraseña', 'Password')}><input type="password" value={pw ?? ''} placeholder={conn.hasPassword ? '••••••••' : ''} autoComplete="new-password" onChange={e => { setPw(e.target.value); setRes(null); }} /></Field>
     </div>
-    <Check label={L('Guardar la contraseña en la bóveda cifrada', 'Save the password in the encrypted vault')} hint={L('Si no, se pide al conectar. Los reportes programados la necesitan.', 'Otherwise it is asked for when connecting. Scheduled reports need it.')} value={c.savePassword} onChange={savePassword => up({ savePassword })} />
+    <Check label={L('Guardar la contraseña en la bóveda cifrada', 'Save the password in the encrypted vault')} hint={L('Si no, se pide al conectar. Los reportes programados la necesitan.', 'Otherwise it is asked for when connecting. Scheduled reports need it.')} value={c.savePassword} onChange={savePassword => up({ savePassword })} /></>}
     <Check label={L('Solo lectura', 'Read-only')} hint={L('Bloquea cualquier cambio en este directorio desde la app.', 'Blocks every change to this directory from the app.')} value={c.readOnly} onChange={readOnly => up({ readOnly })} />
     {!c.readOnly && <Check label={L('Los cambios necesitan aprobación', 'Changes need approval')} hint={L('Otra persona los revisa y los aplica con su cuenta. Se configura en Ajustes.', 'Another person reviews them and applies them with their account. Set it up in Settings.')} value={!!c.approve} onChange={approve => up({ approve })} />}
     <button type="button" className="link" aria-expanded={more} onClick={() => setMore(!more)}>{L('Opciones avanzadas', 'Advanced options')}</button>

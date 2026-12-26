@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { PeerCertificate } from 'node:tls';
 import type { Cell, Col, Conn, ConnInfo, Doc, Events, Format, Health, ObjKind, ObjView, Overview, PromptReq, PromptRes, Ref, Row, Rpc, Schedule, Settings, View, Approval, PlanInfo } from '../shared/types.ts';
 import { Approvals, remap, type Place } from './approvals.ts';
 import { Audit } from './audit.ts';
@@ -20,6 +21,9 @@ import { Plans } from './plans.ts';
 import { PowerShell } from './pwsh.ts';
 import { envOf, reportList, runReport } from './reports/engine.ts';
 import { due } from './schedule.ts';
+import { address, addresses, graphLetter, letterBody, smtp, type Letter, type Summary } from './mail.ts';
+import { readLaps } from './laps.ts';
+import { WinHost } from './win/index.ts';
 import { Sets, type ResultSet, type Stored, byFirst } from './sets.ts';
 import { parseSql } from './sql.ts';
 
@@ -63,7 +67,9 @@ export class Engine {
   private T(a: string, b: string): string { return this.es ? a : b; }
 
   /* ---------- connections ---------- */
+  readonly win = new WinHost();
   private host: Host = {
+    win: this.win,
     trusted: h => this.d.doc().trusted[h]?.fingerprint,
     askTrust: async (_c, host, cert, why, previous) => {
       const name = (o: unknown) => { const x = o as Record<string, string | string[] | undefined> | undefined; return [x?.['CN'] ?? x?.['O'] ?? ''].flat().join(', '); };
@@ -199,11 +205,15 @@ export class Engine {
   async secret(ref: Ref, what: 'laps' | 'bitlocker'): Promise<{ label: string; value: string }[]> {
     const dir = this.dir(ref.conn), out: { label: string; value: string }[] = [];
     if (what === 'laps') {
-      const o = await dir.read(ref.dn, ['ms-Mcs-AdmPwd', 'msLAPS-Password', 'msLAPS-EncryptedPassword', 'objectClass']);
+      const o = await dir.read(ref.dn, ['ms-Mcs-AdmPwd', 'msLAPS-Password', 'msLAPS-EncryptedPassword', 'msLAPS-EncryptedPasswordHistory', 'msLAPS-EncryptedDSRMPassword', 'objectClass']);
       const legacy = o?.str('ms-Mcs-AdmPwd'), now = o?.str('msLAPS-Password');
       if (legacy) out.push({ label: 'LAPS', value: legacy });
       if (now) try { const j = JSON.parse(now) as { n?: string; p?: string }; if (j.p) out.push({ label: j.n ?? 'LAPS', value: j.p }); } catch { /* not in the documented format */ }
-      if (!out.length && o?.has('msLAPS-EncryptedPassword')) throw new Error('This LAPS password is encrypted. Read it with Get-LapsADPassword on Windows');
+      const locked: [Buffer, string][] = [...(o?.raws('msLAPS-EncryptedPassword') ?? []).map((b): [Buffer, string] => [b, '']), ...(o?.raws('msLAPS-EncryptedDSRMPassword') ?? []).map((b): [Buffer, string] => [b, 'DSRM']), ...(o?.raws('msLAPS-EncryptedPasswordHistory') ?? []).map((b): [Buffer, string] => [b, this.T('anterior', 'previous')])];
+      if (!out.length && locked.length && !WinHost.available) throw new Error('This LAPS password is encrypted, and only Windows can open it');
+      if (WinHost.available) for (const [i, [b, tag]] of locked.entries()) try {
+        const l = await readLaps(b, x => dir.decrypt(x)); if (!out.some(x => x.value === l.password)) out.push({ label: [l.account, tag, l.at ? stamp(l.at) : ''].filter(Boolean).join(' · '), value: l.password });
+      } catch (e) { if (!i && !out.length) throw e; }
     } else for (const o of await dir.all({ base: ref.dn, filter: '(objectClass=msFVE-RecoveryInformation)', attrs: ['msFVE-RecoveryPassword', 'whenCreated'] })) if (o.str('msFVE-RecoveryPassword')) out.push({ label: stamp(o.time('whenCreated') ?? 0), value: o.str('msFVE-RecoveryPassword') });
     if (!out.length) throw new Error('There is nothing stored here, or you do not have permission to read it');
     await this.audit.add([{ at: Date.now(), who: dir.who, conn: dir.conn.name, host: dir.info.host ?? '', op: `read-${what}`, dn: ref.dn, diff: [], ok: true }]);
@@ -272,7 +282,7 @@ export class Engine {
   async export(id: string, f: Format, v: View, picked?: number[]): Promise<{ name: string; data: Buffer }> { const set = this.sets.get(id); return { name: `${fileName(set.title)}_${day()}.${EXT[f]}`, data: await this.render(this.sheet(set, set.pick(v, picked)), f) }; }
 
   /** Runs several reports and returns their files, with a manifest that lets anyone check they were not altered. */
-  async pack(ids: string[], conns: string[], formats: Format[], params: Record<string, number>, title: string): Promise<{ files: [string, Buffer][]; errors: string[] }> {
+  async pack(ids: string[], conns: string[], formats: Format[], params: Record<string, number>, title: string): Promise<{ files: [string, Buffer][]; errors: string[]; list: Summary[] }> {
     if (!ids.length || !formats.length) throw new Error('Choose at least one report and one format');
     const files: [string, Buffer][] = [], sheets: Sheet[] = [], errors: string[] = [], index: unknown[] = [], todo = ids.map((id, i) => ({ id, i })), done: { sheet: Sheet; id: string }[] = [], used: string[] = [];
     await Promise.all(Array.from({ length: 3 }, async () => { for (let t = todo.shift(); t; t = todo.shift()) {
@@ -286,7 +296,7 @@ export class Engine {
     if (formats.includes('xlsx')) files.push([`${fileName(title)}.xlsx`, toXlsx(sheets)]);
     const manifest = { tool: 'OneRing Directory', version: this.d.version, title, generatedAt: new Date().toISOString(), directories: [...new Set(used)].map(c => this.plans.place(c)).map(d => ({ name: d.name, server: d.host ?? null, base: d.base ?? null, account: d.who })), reports: index, errors, files: files.map(([name, b]) => ({ name, bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })) };
     files.push(['manifest.json', Buffer.from(JSON.stringify(manifest, null, 1))]);
-    return { files, errors };
+    return { files, errors, list: sheets.map(s => ({ title: s.title, rows: s.rows.length, note: s.note })) };
   }
   zip(files: [string, Buffer][]): Buffer { return zip(files); }
 
@@ -295,14 +305,35 @@ export class Engine {
     if (this.running.has(s.id)) throw new Error('This scheduled report is already running');
     this.running.add(s.id);
     try {
-      const { files, errors } = await this.pack(s.reports, s.conns, s.formats, s.params, s.name);
-      const dir = path.join(s.folder, `${fileName(s.name)}_${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}`);
-      await fs.mkdir(dir, { recursive: true });
-      for (const [n, b] of files) await fs.writeFile(path.join(dir, n), b, { mode: 0o600 });
+      const { files, errors, list } = await this.pack(s.reports, s.conns, s.formats, s.params, s.name), to = s.mailTo ?? [];
+      const base = `${fileName(s.name)}_${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}`, dir = s.folder ? path.join(s.folder, base) : '';
+      if (!dir && !to.length) throw new Error('Choose a folder or someone to send it to');
+      if (dir) { await fs.mkdir(dir, { recursive: true }); for (const [n, b] of files) await fs.writeFile(path.join(dir, n), b, { mode: 0o600 }); }
+      // Saving and sending fail apart: the folder keeps its copy even when the mail server is down.
+      if (to.length && !(s.quiet && !errors.length && list.every(r => !r.rows && !r.note))) try { await this.mailPack(s, to, base, dir, files, list); } catch (e) { errors.push(`${this.T('Correo', 'Email')}: ${msg(e)}`); }
       if (errors.length) throw new Error(errors.join('\n'));
       return dir;
     } finally { this.running.delete(s.id); }
   }
+  private async mailPack(s: Schedule, to: string[], base: string, dir: string, files: [string, Buffer][], list: Summary[]): Promise<void> {
+    const where = dir ? [this.T(`Los archivos están en ${dir}`, `The files are in ${dir}`)] : [], write = (f: Letter['files'], lines: string[]) => this.post({ to, subject: s.name, files: f, ...letterBody({ es: this.es, name: s.name, when: stamp(Date.now()), list, lines }) });
+    if (!s.attach && dir) return write([], where);
+    // Many loose files are awkward to read in a mail, so they travel together.
+    const f = files.length > 6 ? [{ name: `${base}.zip`, data: this.zip(files) }] : files.map(([name, data]) => ({ name, data }));
+    try { await write(f, where); } catch (e) {
+      if (!(e instanceof Error) || e.message !== 'TOO_LARGE') throw e; if (f[0]?.name.endsWith('.zip')) { if (!dir) throw new Error('The files are too large for the mail server. Choose a folder too, or fewer formats'); }
+      else { const z = [{ name: `${base}.zip`, data: this.zip(files) }]; try { return await write(z, where); } catch (e2) { if (!(e2 instanceof Error) || e2.message !== 'TOO_LARGE') throw e2; if (!dir) throw new Error('The files are too large for the mail server. Choose a folder too, or fewer formats'); } }
+      await write([], [this.T('Los archivos pesan más de lo que acepta el correo.', 'The files are larger than the mail accepts.'), ...where]);
+    }
+  }
+  private async post(l: Omit<Letter, 'from'>): Promise<void> {
+    const m = this.settings.mail, to = addresses(l.to); if (m.how === 'off') throw new Error('Set up the email in Settings first');
+    if (m.how === 'smtp') { if (!m.host) throw new Error('Set up the email in Settings first'); await smtp(m, { ...l, to, from: address(m.from) }, (cert, why) => this.accept(m.host, cert, why)); return; }
+    const c = this.needCloud(m.tenant), from = m.from.trim(); if (!from && c.t.mode === 'app') throw new Error('Write the mailbox that sends the email');
+    await c.send({ method: 'POST', path: from ? `/users/${encodeURIComponent(address(from))}/sendMail` : '/me/sendMail', body: graphLetter({ ...l, to, from }) });
+  }
+  private async accept(host: string, cert: PeerCertificate, why: string): Promise<boolean> { const known = this.host.trusted(host); return known === cert.fingerprint256 || this.host.askTrust(null, host, cert, why, known); }
+  mailTest(to: string): Promise<void> { return this.post({ to: [to], subject: this.T('Prueba de OneRing Directory', 'OneRing Directory test'), files: [], ...letterBody({ es: this.es, name: this.T('El correo funciona', 'The email works'), when: stamp(Date.now()), list: [], lines: [this.T('Tus reportes programados llegarán desde esta dirección.', 'Your scheduled reports will arrive from this address.')] }) }); }
   /** The ones whose moment came since the last time they ran. */
   dueNow(now = Date.now()): Schedule[] { return this.d.doc().schedules.filter(s => s.on && !this.running.has(s.id) && due(s, now)); }
 

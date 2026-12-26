@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Action, NewObject, PlanInfo } from '../../src/shared/types.ts';
 import { deletedControl, Directory } from '../../src/main/directory.ts';
 import { checkup, overview } from '../../src/main/health.ts';
-import { DEFS } from '../../src/main/reports/catalog.ts';
+import { DEFS as ALL } from '../../src/main/reports/catalog.ts';
 import { reportList, runReport } from '../../src/main/reports/engine.ts';
 import { toFileTime } from '../../src/main/ad/values.ts';
 import { AD, audit, dirs, eq, finish, GO, host, ok, OPTS, plans, R, S, sets, settings, step, throws, tmp } from './kit.ts';
@@ -18,6 +18,8 @@ const has = async (id: string, dn: string, yes = true) => { const s = await repo
 const user = (sam: string, x: Partial<NewObject> & { a?: Record<string, string> } = {}): NewObject => ({ kind: 'user', conn: 'riv', ou: P, attrs: { givenName: 'Test', sn: sam, cn: sam, sAMAccountName: sam, ...x.a }, enabled: true, mustChange: false, password: 'Hobbiton-2026x', ...x });
 const u = (n: string) => `CN=${n}${run},${P}`, g = (n: string) => `CN=${n}${run},${GR}`;
 
+// What only Windows can answer is tested inside Windows, in test/windows/inside.ts.
+const DEFS = ALL.filter(d => !d.win);
 await step('sign in: LDAPS, sealed NTLM and OpenLDAP', async () => {
   await Promise.all([riv.open(), gon.open(), shire.open()]);
   eq([riv.info.kind, riv.info.netbios, riv.info.dns, gon.info.kind, gon.info.base, shire.info.kind], ['ad', 'RIVENDELL', 'rivendell.test', 'ad', GO, 'ldap']);

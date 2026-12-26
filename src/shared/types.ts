@@ -7,7 +7,8 @@ export interface Conn {
   id: string; name: string; updatedAt: number;
   /** Servers in order of preference. When empty, they are found through DNS with `domain`. */
   hosts: string[]; domain: string; port: number; security: Security;
-  username: string; password?: string; hasPassword?: boolean; savePassword: boolean;
+  /** With the account that opened Windows, instead of a user name and password. */
+  auth?: 'session'; username: string; password?: string; hasPassword?: boolean; savePassword: boolean;
   baseDn: string; env: Env; readOnly: boolean; order: number; pageSize: number;
   /** Changes here need the approval of another person. */
   approve?: boolean;
@@ -27,14 +28,22 @@ export type Format = 'csv' | 'xlsx' | 'html' | 'json' | 'pdf';
 export interface Schedule {
   id: string; name: string; reports: string[]; conns: string[]; formats: Format[]; folder: string; params: Record<string, number>;
   every: 'day' | 'week' | 'month'; weekday: number; monthday: number; time: string; on: boolean; lastRun?: number; lastError?: string; updatedAt: number;
+  /** Who gets it by email, whether the files go inside, and whether to stay quiet when every report is empty. */
+  mailTo?: string[]; attach?: boolean; quiet?: boolean;
+}
+export interface MailSettings {
+  how: 'off' | 'smtp' | 'graph'; from: string;
+  host: string; port: number; tls: 'tls' | 'starttls' | 'none'; user: string; password?: string; hasPassword?: boolean;
+  /** Organization of Microsoft 365 that sends it. */
+  tenant: string;
 }
 export interface Settings {
   lang: Lang; theme: 'dark' | 'light'; checkUpdates: boolean; autoLockMinutes: number;
   /** Ask for a reason or ticket before every change. */
   requireReason: boolean; rowLimit: number; /** Shared folder where requests wait for approval, and the name others will see. */
-  approvals: string; myName: string; upnPattern: string; samPattern: string; namePattern: string; passwordLength: number;
+  approvals: string; myName: string; upnPattern: string; samPattern: string; namePattern: string; passwordLength: number; mail: MailSettings;
 }
-export const DEFAULT_SETTINGS: Settings = { lang: 'es', theme: 'dark', checkUpdates: true, autoLockMinutes: 0, requireReason: false, rowLimit: 0, approvals: '', myName: '', upnPattern: '%givenName%.%sn%', samPattern: '%givenName:1%%sn%', namePattern: '%givenName% %sn%', passwordLength: 16 };
+export const DEFAULT_SETTINGS: Settings = { lang: 'es', theme: 'dark', checkUpdates: true, autoLockMinutes: 0, requireReason: false, rowLimit: 0, approvals: '', myName: '', upnPattern: '%givenName%.%sn%', samPattern: '%givenName:1%%sn%', namePattern: '%givenName% %sn%', passwordLength: 16, mail: { how: 'off', from: '', host: '', port: 0, tls: 'starttls', user: '', tenant: '' } };
 export interface Doc {
   conns: Conn[]; queries: SavedQuery[]; templates: Template[]; reports: CustomReport[]; schedules: Schedule[]; favorites: string[];
   trusted: Record<string, { fingerprint: string; addedAt: number }>; history: { at: number; mode: ConsoleMode; text: string }[];
@@ -142,7 +151,8 @@ export interface Rpc {
   'cloud:signIn': (id: string) => ConnInfo; 'cloud:skus': (id: string, fresh?: boolean) => { id: string; part: string; name: string; total: number; used: number; status: string }[]; 'cloud:csv': (conn: string, kind: 'user' | 'group' | 'update', text: string, opts: { mustChange: boolean; enabled: boolean; groups: string[] }) => PlanInfo;
   'tree:children': (conn: string, dn: string | null) => TreeNode[];
   'dir:list': (conn: string, dn: string, deep: boolean) => string; 'dir:get': (ref: Ref) => ObjView; 'dir:find': (text: string, conns: string[], kinds?: ObjKind[], limit?: number) => Row[];
-  'dir:acl': (ref: Ref) => { owner: string; protected: boolean; aces: AceView[] }; 'dir:meta': (ref: Ref) => { attr: string; at: number; version: number; where: string }[];
+  'mail:test': (to: string) => void;
+  'dir:acl': (ref: Ref) => { owner: string; protected: boolean; aces: AceView[] }; 'dir:who': (ref: Ref, days: number) => { rows: { at: number; who: string; what: string; detail: string; from: string; dc: string }[]; notes: string[] }; 'dir:meta': (ref: Ref) => { attr: string; at: number; version: number; where: string }[];
   'dir:secret': (ref: Ref, what: 'laps' | 'bitlocker') => { label: string; value: string }[]; 'dir:nested': (ref: Ref, up: boolean) => string; 'dir:schema': (conn: string) => { name: string; desc: string; type: string; single: boolean }[];
   'set:info': (id: string) => SetInfo | null; 'set:rows': (id: string, from: number, n: number, v: View) => { rows: Row[]; count: number }; 'set:groups': (id: string, col: number, v: View) => { label: string; n: number }[];
   'set:refs': (id: string, v: View, picked?: number[]) => number; 'set:cancel': (id: string) => void; 'set:drop': (id: string) => void; 'set:export': (id: string, f: Format, v: View, picked?: number[]) => string | null;

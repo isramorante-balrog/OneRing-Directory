@@ -1,3 +1,4 @@
+import { WinHost } from '../../src/main/win/index.ts';
 import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,7 @@ export const conns = {
   gon: newConn({ id: 'gon', name: 'Gondor', hosts: ['10.77.0.3'], security: 'sealed', username: 'GONDOR\\administrator', password: PW, env: 'test' }),
   shire: newConn({ id: 'shire', name: 'Shire', hosts: ['127.0.0.1'], port: 3890, security: 'plain', username: 'cn=admin,dc=shire,dc=test', password: PW, env: 'dev' }),
 } satisfies Record<string, Conn>;
-export const host: Host = { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {} };
+export const host: Host = { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {}, win: new WinHost() };
 export const dirs = Object.fromEntries(Object.values(conns).map(c => [c.id, new Directory(c, host)])) as Record<string, Directory>;
 export const tmp = mkdtempSync(path.join(os.tmpdir(), 'onering-lab-'));
 export const audit = new Audit(path.join(tmp, 'audit.jsonl'));
