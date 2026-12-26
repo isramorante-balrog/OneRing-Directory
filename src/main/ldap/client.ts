@@ -89,7 +89,7 @@ export class LdapClient {
   private listen(): void {
     this.sock.setNoDelay(true); this.sock.setKeepAlive(true, 60000);
     this.sock.on('data', (d: Buffer) => { try { this.feed(d); } catch (e) { this.end(e as Error); } });
-    this.sock.on('error', e => this.end(e));
+    this.sock.on('error', e => this.end(/ECONNRESET|EPIPE/.test(String(e)) ? new Error('The server closed the connection') : e));
     this.sock.on('close', () => this.end(new Error('The server closed the connection')));
   }
   private end(e: Error): void {

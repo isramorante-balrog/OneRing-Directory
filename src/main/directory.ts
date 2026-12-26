@@ -139,7 +139,7 @@ export class Directory {
         for (const d of j) if (!found.has(d.toLowerCase())) { const o = await this.read(d, attrs, controls); if (o) out.set(d.toLowerCase(), o); }
       }
     };
-    await Promise.all(Array.from({ length: 6 }, work));
+    await Promise.all(Array.from({ length: jobs[0]?.length === 1 ? 24 : 6 }, work));
     return out;
   }
 
