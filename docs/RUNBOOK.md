@@ -714,7 +714,7 @@ Resultado esperado: sin salida.
 
 **12.6 Comprobar**
 
-Cambia el puesto de una cuenta de prueba con cualquier herramienta y ejecuta *Quién cambió cada atributo* con 1 día. Resultado esperado: una fila con tu cuenta y `title: Anterior → Nuevo`. Quien lee necesita estar en *Lectores del registro de eventos* (`S-1-5-32-573`) o ser administrador, y el firewall de los controladores debe permitir la administración remota del registro de eventos.
+Cambia el puesto de una cuenta de prueba con cualquier herramienta, espera un minuto y ejecuta *Quién cambió cada atributo* con 1 día. La espera hace falta porque el directorio anota los cambios de atributos unos segundos después de hacerlos. Resultado esperado: una fila con tu cuenta y `title: Anterior → Nuevo`. Quien lee necesita estar en *Lectores del registro de eventos* (`S-1-5-32-573`) o ser administrador, y el firewall de los controladores debe permitir la administración remota del registro de eventos.
 
 **12.7 Volver atrás**
 

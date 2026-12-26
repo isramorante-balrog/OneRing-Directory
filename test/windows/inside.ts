@@ -40,6 +40,10 @@ async function main(): Promise<void> {
     await sealed.modify(user, [{ op: 'replace', attr: 'unicodePwd', values: [Buffer.from('"Otra-Clave-9"', 'utf16le')] }]); await sealed.modify(user, [{ op: 'replace', attr: 'userAccountControl', values: ['512'] }]); await sealed.modify(`CN=Backup Operators,CN=Builtin,${B}`, [{ op: 'add', attr: 'member', values: [user] }]);
     const c = await LdapClient.connect({ host: dc, port: 636, security: 'ldaps', trust: async () => true }); await c.bind(`${sam}@rivendell.test`, 'mala').then(() => { throw new Error('entered'); }, () => {}); c.destroy(); await new Promise(r => setTimeout(r, 5000));
   });
+  // The directory writes its own events down about ten seconds later than the accounts manager.
+  await step('the log has every change', async () => {
+    const t = Date.now(); while (!(await whoTouched(await session.open().then(() => session), { conn: 'x', dn: user }, 1, true)).rows.some(r => r.detail === 'title: Uno → Dos')) { ok(Date.now() - t < 9e4, 'the change of title never arrived'); await new Promise(r => setTimeout(r, 2000)); } return `${Math.round((Date.now() - t) / 1000)} s more`;
+  });
   for (const [n, d] of [['the session', session], ['a typed password', typed]] as const) await step(`who did it, read with ${n}`, async () => {
     await d.open(); const { deeds, notes } = await whoDid(d, 'all', 1, true), mine = deeds.filter(x => x.name === sam || x.detail === sam), has = (what: string, detail = '') => ok(mine.some(x => x.what === what && x.detail.includes(detail) && /RIVENDELL\\administrator/i.test(x.who)), `${what} ${detail}: ${JSON.stringify(mine)}`);
     has('Creó el usuario'); has('Habilitó la cuenta'); has('Restableció la contraseña'); has('Agregó al grupo', sam); has('Creó el objeto'); has('Modificó un atributo', 'title: Uno → Dos'); ok(mine.every(x => x.dn), 'every row opens its object'); ok(!JSON.stringify(deeds).includes('Otra-Clave'), 'no password'); return `${deeds.length} deeds ${notes.join(' ')}`;
