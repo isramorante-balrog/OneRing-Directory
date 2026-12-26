@@ -123,10 +123,10 @@ function Node({ n, ...p }: BranchProps & { n: TreeNode }) {
     <button type="button" tabIndex={-1} className={`chev ${openIt ? 'down' : ''}`} aria-label={openIt ? L('Contraer', 'Collapse') : L('Expandir', 'Expand')} onClick={e => { e.stopPropagation(); setOpen(!openIt); }}><ChevronRight size={14} /></button><KindIcon k={n.kind} /><span>{n.name}</span>
   </div>{openIt && <Branch {...p} dn={n.dn} depth={p.depth + 1} />}</>;
 }
-export const Chips = ({ refs, onRemove }: { refs: (Ref & { kind?: ObjKind })[]; onRemove: (r: Ref) => void }) => <div className="chips">{refs.map(r => <span key={r.conn + r.dn} title={r.dn}>{r.kind && <KindIcon k={r.kind} size={13} />}{leaf(r.dn)}<IconBtn label={L('Quitar', 'Remove')} onClick={() => onRemove(r)}><X size={12} /></IconBtn></span>)}</div>;
+export const Chips = ({ refs, onRemove }: { refs: (Ref & { kind?: ObjKind; name?: string })[]; onRemove: (r: Ref) => void }) => <div className="chips">{refs.map(r => <span key={r.conn + r.dn} title={r.dn}>{r.kind && <KindIcon k={r.kind} size={13} />}{r.name ?? leaf(r.dn)}<IconBtn label={L('Quitar', 'Remove')} onClick={() => onRemove(r)}><X size={12} /></IconBtn></span>)}</div>;
 /** Which directories an answer comes from. */
-export function ScopePick({ value, onChange, single }: { value: string[]; onChange: (v: string[]) => void; single?: boolean }) {
-  const conns = useStore(s => s.doc!.conns); useStore(s => s.conns);
+export function ScopePick({ value, onChange, single, items }: { value: string[]; onChange: (v: string[]) => void; single?: boolean; items?: { id: string; name: string }[] }) {
+  const all = useStore(s => s.doc!.conns), conns = items ?? all; useStore(s => s.conns);
   return <div className="scopelist">{conns.map(c => { const on = value.includes(c.id); return <button key={c.id} type="button" role={single ? 'radio' : 'checkbox'} aria-checked={on} className={on ? 'on' : ''} onClick={() => onChange(single ? [c.id] : on ? value.filter(x => x !== c.id) : [...value, c.id])}>{on ? <Tick size={13} /> : <Building2 size={13} />}{c.name}<i className={`dot ${stateOf(c.id).state}`} /></button>; })}</div>;
 }
 export const EnvTag = ({ env, ro }: { env: string; ro?: boolean }) => <><span className={`tag env-${env}`}>{env === 'prod' ? L('Producción', 'Production') : env === 'test' ? L('Pruebas', 'Test') : L('Desarrollo', 'Development')}</span>{ro && <span className="tag">{L('Solo lectura', 'Read-only')}</span>}</>;

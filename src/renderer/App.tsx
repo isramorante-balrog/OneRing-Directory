@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
-import { AppWindow, ArrowUpCircle, CalendarClock, ClipboardList, Globe, House, KeyRound, ListTree, Lock, Moon, PlugZap, Recycle as Bin, Search, Settings, ShieldCheck, Sun, SquareTerminal, FileBarChart, Workflow, ChevronDown, X, type LucideIcon } from 'lucide-react';
+import { AppWindow, ArrowUpCircle, BadgeCheck, Cloud, CalendarClock, ClipboardList, Globe, House, KeyRound, ListTree, Lock, Moon, PlugZap, Recycle as Bin, Search, Settings, ShieldCheck, Sun, SquareTerminal, FileBarChart, Workflow, ChevronDown, X, type LucideIcon } from 'lucide-react';
 import { call, getLang, inBrowser, isMac, L, setLang } from './bridge.ts';
 import { act, enter, fail, get, go, open, set, setScope, stateOf, toast, useStore, type Page } from './store.ts';
 import { Busy, Check, Field, IconBtn, MenuHost } from './ui/kit.tsx';
 import { ActionDialog } from './dialogs/Action.tsx';
+import { CloudCsvDialog, CloudNewDialog, TenantDialog } from './dialogs/Cloud.tsx';
 import { ConnDialog } from './dialogs/Conn.tsx';
 import { BrowserDialog, ConfirmDialog, InputDialog, Palette, Prompt, UpdateDialog } from './dialogs/Misc.tsx';
 import { CsvDialog, NewDialog } from './dialogs/New.tsx';
 import { PlanDialog } from './dialogs/Plan.tsx';
 import { CustomDialog, PackDialog, ScheduleDialog } from './dialogs/Reports.tsx';
 import { SettingsDialog } from './dialogs/Settings.tsx';
+import { Approvals } from './views/Approvals.tsx';
+import { CloudView } from './views/Cloud.tsx';
 import { Console } from './views/Console.tsx';
 import { Explorer } from './views/Explorer.tsx';
 import { Home, Welcome } from './views/Home.tsx';
@@ -18,22 +21,24 @@ import { ObjectPane } from './views/ObjectPane.tsx';
 import { Reports } from './views/Reports.tsx';
 import { Security } from './views/Security.tsx';
 
-const NAV: ([Page, LucideIcon, string, string] | null)[] = [['home', House, 'Inicio', 'Home'], ['explorer', ListTree, 'Explorador', 'Explorer'], ['reports', FileBarChart, 'Reportes', 'Reports'], ['security', ShieldCheck, 'Seguridad', 'Security'], ['console', SquareTerminal, 'Consola', 'Console'], null, ['plans', Workflow, 'Operaciones', 'Operations'], ['schedules', CalendarClock, 'Programados', 'Scheduled'], ['recycle', Bin, 'Papelera', 'Recycle bin'], ['audit', ClipboardList, 'Bitácora', 'Change log'], null, ['conns', PlugZap, 'Conexiones', 'Connections']];
-const VIEWS: Record<Page, () => React.ReactNode> = { home: () => <Home />, explorer: () => <Explorer />, reports: () => <Reports />, security: () => <Security />, console: () => <Console />, plans: () => <Plans />, schedules: () => <Schedules />, recycle: () => <Recycle />, audit: () => <Audit />, conns: () => <Conns /> };
-const FREE: Page[] = ['home', 'conns', 'audit', 'plans', 'schedules'];
+const NAV: ([Page, LucideIcon, string, string] | null)[] = [['home', House, 'Inicio', 'Home'], ['explorer', ListTree, 'Explorador', 'Explorer'], ['cloud', Cloud, 'Microsoft 365', 'Microsoft 365'], ['reports', FileBarChart, 'Reportes', 'Reports'], ['security', ShieldCheck, 'Seguridad', 'Security'], ['console', SquareTerminal, 'Consola', 'Console'], null, ['plans', Workflow, 'Operaciones', 'Operations'], ['approvals', BadgeCheck, 'Aprobaciones', 'Approvals'], ['schedules', CalendarClock, 'Programados', 'Scheduled'], ['recycle', Bin, 'Papelera', 'Recycle bin'], ['audit', ClipboardList, 'Bitácora', 'Change log'], null, ['conns', PlugZap, 'Conexiones', 'Connections']];
+const VIEWS: Record<Page, () => React.ReactNode> = { home: () => <Home />, explorer: () => <Explorer />, reports: () => <Reports />, security: () => <Security />, console: () => <Console />, plans: () => <Plans />, schedules: () => <Schedules />, recycle: () => <Recycle />, audit: () => <Audit />, conns: () => <Conns />, cloud: () => <CloudView />, approvals: () => <Approvals /> };
+const FREE: Page[] = ['home', 'conns', 'audit', 'plans', 'schedules', 'cloud', 'approvals'];
 
 export function App() {
-  const vault = useStore(s => s.vault), doc = useStore(s => s.doc), page = useStore(s => s.page), modals = useStore(s => s.modals), prompts = useStore(s => s.prompts), toasts = useStore(s => s.toasts), object = useStore(s => s.object), plans = useStore(s => s.plans);
+  const vault = useStore(s => s.vault), doc = useStore(s => s.doc), page = useStore(s => s.page), modals = useStore(s => s.modals), prompts = useStore(s => s.prompts), toasts = useStore(s => s.toasts), object = useStore(s => s.object), plans = useStore(s => s.plans), approvals = useStore(s => s.approvals);
   useEffect(() => { const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && get().doc) { e.preventDefault(); if (!get().modals.length) open({ type: 'palette' }); } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
   const cls = `app ${isMac ? 'mac' : ''} ${inBrowser ? 'inbrowser' : ''}`, tips = <><div className="toasts" role="status">{toasts.map(t => <div key={t.id} className={t.kind}><span>{t.text}</span><IconBtn label={L('Cerrar', 'Close')} onClick={() => set({ toasts: get().toasts.filter(x => x.id !== t.id) })}><X size={13} /></IconBtn></div>)}</div><MenuHost /></>;
   if (!vault) return <div className={cls}>{!inBrowser && <div className="drag" />}{tips}</div>;
   if (!doc) return <div className={cls}>{!inBrowser && <div className="drag" />}<Gate />{tips}</div>;
+  const wait = approvals.filter(a => !a.mine && a.state === 'pending').length;
   const busy = Object.values(plans).filter(p => p.state === 'running').length;
   return <div className={cls}><Bar />
-    <div className="main"><nav className="rail" aria-label={L('Secciones', 'Sections')}>{NAV.map((n, i) => { if (!n) return <hr key={i} />; const [p, I, es, en] = n; return <button key={p} type="button" className={page === p ? 'on' : ''} aria-current={page === p ? 'page' : undefined} title={L(es, en)} onClick={() => { if (p === 'reports' && page === 'reports') set({ report: null }); go(p); }}><I size={17} strokeWidth={1.8} /><span>{L(es, en)}</span>{p === 'plans' && busy > 0 && <Busy size={13} />}</button>; })}</nav>
-      <div className="view" key={page}>{doc.conns.length || FREE.includes(page) ? VIEWS[page]() : <Welcome />}</div>{object && <ObjectPane at={object} />}</div>
+    <div className="main"><nav className="rail" aria-label={L('Secciones', 'Sections')}>{NAV.map((n, i) => { if (!n) return <hr key={i} />; const [p, I, es, en] = n; return <button key={p} type="button" className={page === p ? 'on' : ''} aria-current={page === p ? 'page' : undefined} title={L(es, en)} onClick={() => { if (p === 'reports' && page === 'reports') set({ report: null }); go(p); }}><I size={17} strokeWidth={1.8} /><span>{L(es, en)}</span>{p === 'plans' && busy > 0 && <Busy size={13} />}{p === 'approvals' && wait > 0 && <em className="badge">{wait}</em>}</button>; })}</nav>
+      <div className="view" key={page}>{doc.conns.length || FREE.includes(page) || page === 'reports' && doc.tenants.length ? VIEWS[page]() : <Welcome />}</div>{object && <ObjectPane at={object} />}</div>
     {modals.map((m, i) => { switch (m.type) {
-      case 'conn': return <ConnDialog key={i} {...m} />; case 'settings': return <SettingsDialog key={i} />; case 'palette': return <Palette key={i} />; case 'browser': return <BrowserDialog key={i} />; case 'update': return <UpdateDialog key={i} />;
+      case 'conn': return <ConnDialog key={i} {...m} />; case 'settings': return <SettingsDialog key={i} tab={m.tab} />; case 'palette': return <Palette key={i} />; case 'browser': return <BrowserDialog key={i} />; case 'update': return <UpdateDialog key={i} />;
+      case 'tenant': return <TenantDialog key={i} {...m} />; case 'cloudnew': return <CloudNewDialog key={i} {...m} />; case 'cloudcsv': return <CloudCsvDialog key={i} {...m} />;
       case 'plan': return <PlanDialog key={i} id={m.id} />; case 'action': return <ActionDialog key={i} {...m} />; case 'new': return <NewDialog key={i} {...m} />; case 'csv': return <CsvDialog key={i} {...m} />;
       case 'schedule': return <ScheduleDialog key={i} {...m} />; case 'custom': return <CustomDialog key={i} {...m} />; case 'pack': return <PackDialog key={i} {...m} />; case 'confirm': return <ConfirmDialog key={i} {...m} />; case 'input': return <InputDialog key={i} {...m} />;
     } })}

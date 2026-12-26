@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowDown, ArrowUp, BarChart3, Download, Search, Square, X } from 'lucide-react';
 import type { Cell, Col, Format, Row, View } from '../../shared/types.ts';
 import { call, explain, getLang, L, leaf, num, when } from '../bridge.ts';
-import { act, fail, get, set, showObject, toast, useStore, type Target } from '../store.ts';
+import { act, fail, get, isTenant, set, showObject, toast, useStore, type Target } from '../store.ts';
 import { actionsFor } from '../actions.ts';
 import { Busy, Empty, IconBtn, KindIcon, kindName, menu } from './kit.tsx';
 
@@ -21,7 +21,7 @@ const width = (c: Col, i: number): number => c.key === 'desc' || c.key === 'deta
 
 /** A table that only asks for the rows on screen, so it feels the same with ten rows or a million. */
 export function Grid({ id, empty, extra, restore }: { id: string; empty?: string; extra?: ReactNode; restore?: boolean }) {
-  const info = useStore(s => s.sets[id]), conns = useStore(s => s.doc?.conns), object = useStore(s => s.object);
+  const info = useStore(s => s.sets[id]), doc = useStore(s => s.doc), object = useStore(s => s.object);
   const [view, setView] = useState<View>({}), [find, setFind] = useState(''), [pages, setPages] = useState<Map<number, Row[]>>(new Map()), [count, setCount] = useState(0), [top, setTop] = useState(0), [h, setH] = useState(400);
   const [sel, setSel] = useState<{ all: boolean; set: Set<number>; last: number }>({ all: false, set: new Set(), last: -1 }), [sum, setSum] = useState<number | null>(null), [focus, setFocus] = useState(0), [wide, setWide] = useState<Record<string, number>>({}), [lost, setLost] = useState('');
   const box = useRef<HTMLDivElement>(null), asked = useRef(new Set<number>()), token = useRef(0);
@@ -64,7 +64,7 @@ export function Grid({ id, empty, extra, restore }: { id: string; empty?: string
   const rowMenu = (e: React.MouseEvent, n: number, r: Row) => {
     if (!r.dn) return; const many = isOn(r) && chosen > 1; if (!many) { setFocus(n); }
     const t: Target = many ? target() : { refs: [{ conn: r.conn, dn: r.dn }] };
-    menu(e, [...(many || restore ? [] : [{ label: L('Abrir', 'Open'), run: () => openRow(r) }, { label: L('Copiar DN', 'Copy DN'), run: () => { call('clip:write', r.dn).then(() => toast(L('Copiado', 'Copied')), fail); } }, { label: '', sep: true }]), ...actionsFor(restore ? 'deleted' : many ? 'mixed' : r.kind, t, many ? chosen : 1, many ? undefined : String(r.cells[0] ?? leaf(r.dn)))]);
+    menu(e, [...(many || restore ? [] : [{ label: L('Abrir', 'Open'), run: () => openRow(r) }, { label: isTenant(r.conn) ? L('Copiar identificador', 'Copy identifier') : L('Copiar DN', 'Copy DN'), run: () => { call('clip:write', isTenant(r.conn) ? r.dn.split('/')[1]! : r.dn).then(() => toast(L('Copiado', 'Copied')), fail); } }, { label: '', sep: true }]), ...actionsFor(restore ? 'deleted' : many ? 'mixed' : r.kind, t, many ? chosen : 1, many ? undefined : String(r.cells[0] ?? leaf(r.dn)))]);
   };
   const keys = (e: React.KeyboardEvent) => {
     if (e.target !== box.current) return; const move = (n: number) => { e.preventDefault(); const f = Math.max(0, Math.min(count - 1, n)); setFocus(f); const el = box.current!, y = f * H / scale; if (y < el.scrollTop) el.scrollTop = y; else if (y + H > el.scrollTop + h - H) el.scrollTop = y - h + 2 * H; };
@@ -72,7 +72,7 @@ export function Grid({ id, empty, extra, restore }: { id: string; empty?: string
     else if (e.key === 'Enter') { const r = at(focus); if (r) openRow(r); } else if (e.key === ' ') { e.preventDefault(); const r = at(focus); if (r) toggle(focus, r, e); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); setSel({ all: true, set: new Set(), last: -1 }); } else if (e.key === 'Escape' && chosen) { e.stopPropagation(); setSel({ all: false, set: new Set(), last: -1 }); }
   };
-  const multi = (info?.conns.length ?? 0) > 1, names = useMemo(() => new Map(conns?.map(c => [c.id, c.name])), [conns]);
+  const multi = (info?.conns.length ?? 0) > 1, names = useMemo(() => new Map([...doc?.conns ?? [], ...doc?.tenants ?? []].map(c => [c.id, c.name])), [doc]);
   const w = (c: Col, i: number) => wide[c.key] ?? width(c, i), template = `38px ${cols.map((c, i) => `${w(c, i)}px`).join(' ')}${multi ? ' 150px' : ''}`, full = 38 + cols.reduce((a, c, i) => a + w(c, i), 0) + (multi ? 150 : 0);
   const drag = (e: React.PointerEvent, c: Col, i: number) => { e.preventDefault(); e.stopPropagation(); const x = e.clientX, from = w(c, i), el = e.currentTarget; el.setPointerCapture(e.pointerId); const mv = (m: Event) => setWide(o => ({ ...o, [c.key]: Math.max(56, from + (m as PointerEvent).clientX - x) })); el.addEventListener('pointermove', mv); el.addEventListener('pointerup', () => el.removeEventListener('pointermove', mv), { once: true }); };
 

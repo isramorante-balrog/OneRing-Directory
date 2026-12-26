@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { CalendarClock, CheckCircle2, Copy, Download, FolderOpen, Pencil, Play, Plus, Search, ShieldCheck, Trash2, Undo2, XCircle } from 'lucide-react';
 import type { AuditRow, Conn, Schedule } from '../../shared/types.ts';
-import { newConn } from '../../shared/types.ts';
+import { newConn, newTenant } from '../../shared/types.ts';
 import { ago, call, explain, inBrowser, L, num, when } from '../bridge.ts';
 import { act, confirm, connName, errorOf, open, toast, useStore } from '../store.ts';
 import { Busy, Empty, EnvTag, Head, IconBtn } from '../ui/kit.tsx';
 import { Grid } from '../ui/Grid.tsx';
 import { planState } from '../dialogs/Plan.tsx';
+import { signIn } from './Cloud.tsx';
 import { newSchedule } from './Reports.tsx';
 
 export function Plans() {
@@ -44,11 +45,15 @@ export function Audit() {
     {r && r.count > N && <div className="row pager"><button type="button" className="small" disabled={!from} onClick={() => setFrom(Math.max(0, from - N))}>{L('Más recientes', 'Newer')}</button><span>{num(from + 1)} – {num(Math.min(r.count, from + N))}</span><button type="button" className="small" disabled={from + N >= r.count} onClick={() => setFrom(from + N)}>{L('Más antiguos', 'Older')}</button></div>}</div>;
 }
 export function Conns() {
+  const tenants = useStore(s => s.doc!.tenants);
   const l = useStore(s => s.doc!.conns), st = useStore(s => s.conns);
   const kill = async (c: Conn) => { if (await confirm(L('¿Quitar esta conexión?', 'Remove this connection?'), L(`"${c.name}" se quita de la app. El directorio no cambia.`, `"${c.name}" is removed from the app. The directory does not change.`), L('Quitar', 'Remove'), true)) await call('doc:remove', 'conns', c.id); };
   const copy = async (c: Conn) => { const { hasPassword: _h, password: _p, ...x } = c; open({ type: 'conn', isNew: true, conn: newConn({ ...x, id: newConn().id, name: `${c.name} 2`, updatedAt: 0 }) }); };
   return <div className="page"><Head title={L('Conexiones', 'Connections')} text={L('Dominios de Active Directory y directorios LDAP. Todos se pueden usar al mismo tiempo.', 'Active Directory domains and LDAP directories. All of them can be used at the same time.')}><button type="button" className="primary" onClick={() => open({ type: 'conn', conn: newConn(), isNew: true })}><Plus size={14} />{L('Agregar', 'Add')}</button></Head>
     {l.length ? <ul className="rows">{l.map(c => { const i = st[c.id] ?? { id: c.id, state: 'off' as const }; return <li key={c.id}><button type="button" className="main" onClick={() => open({ type: 'conn', conn: c, isNew: false })}><i className={`dot ${i.state}`} /><div><b>{c.name}</b><small>{i.state === 'error' ? errorOf(c.id) : [i.host ?? (c.hosts.join(', ') || c.domain), i.vendor, i.whoami ?? c.username].filter(Boolean).join(' · ')}</small></div><span><EnvTag env={c.env} ro={c.readOnly} /></span></button>
       {i.state === 'on' ? <button type="button" className="small" onClick={act(() => call('conn:close', c.id))}>{L('Desconectar', 'Disconnect')}</button> : <button type="button" className="small" disabled={i.state === 'connecting'} onClick={act(() => call('conn:open', c.id))}>{i.state === 'connecting' ? L('Conectando', 'Connecting') : L('Conectar', 'Connect')}</button>}
-      <IconBtn label={L('Editar', 'Edit')} onClick={() => open({ type: 'conn', conn: c, isNew: false })}><Pencil size={15} /></IconBtn><IconBtn label={L('Duplicar', 'Duplicate')} onClick={act(() => copy(c))}><Copy size={15} /></IconBtn><IconBtn label={L('Quitar', 'Remove')} onClick={act(() => kill(c))}><Trash2 size={15} /></IconBtn></li>; })}</ul> : <Empty title={L('Sin conexiones', 'No connections')} />}</div>;
+      <IconBtn label={L('Editar', 'Edit')} onClick={() => open({ type: 'conn', conn: c, isNew: false })}><Pencil size={15} /></IconBtn><IconBtn label={L('Duplicar', 'Duplicate')} onClick={act(() => copy(c))}><Copy size={15} /></IconBtn><IconBtn label={L('Quitar', 'Remove')} onClick={act(() => kill(c))}><Trash2 size={15} /></IconBtn></li>; })}</ul> : <Empty title={L('Sin dominios', 'No domains')} />}
+    <div className="row between"><h2>Microsoft 365</h2><button type="button" onClick={() => open({ type: 'tenant', tenant: newTenant(), isNew: true })}><Plus size={14} />{L('Agregar organización', 'Add organization')}</button></div>
+    {tenants.length ? <ul className="rows">{tenants.map(t => { const i = st[t.id] ?? { id: t.id, state: 'off' as const }, out = t.mode === 'user' && !t.signedIn; return <li key={t.id}><button type="button" className="main" onClick={() => open({ type: 'tenant', tenant: t, isNew: false })}><i className={`dot ${i.state}`} /><div><b>{t.name}</b><small>{i.state === 'error' ? errorOf(t.id) : [i.dns ?? t.tenant, t.mode === 'app' ? L('Como aplicación', 'As an application') : t.account].filter(Boolean).join(' · ')}</small></div><span><EnvTag env={t.env} ro={t.readOnly} /></span></button>
+      {t.mode === 'user' && (out || i.state === 'error') && <button type="button" className="small" onClick={signIn(t.id)}>{L('Entrar', 'Sign in')}</button>}<IconBtn label={L('Editar', 'Edit')} onClick={() => open({ type: 'tenant', tenant: t, isNew: false })}><Pencil size={15} /></IconBtn><IconBtn label={L('Quitar', 'Remove')} onClick={act(async () => { if (await confirm(L('¿Quitar esta organización?', 'Remove this organization?'), L(`"${t.name}" se quita de la app. Microsoft 365 no cambia.`, `"${t.name}" is removed from the app. Microsoft 365 does not change.`), L('Quitar', 'Remove'), true)) await call('doc:remove', 'tenants', t.id); })}><Trash2 size={15} /></IconBtn></li>; })}</ul> : <p className="lead">{L('Ninguna organización todavía.', 'No organizations yet.')}</p>}</div>;
 }

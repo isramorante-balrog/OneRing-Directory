@@ -3,7 +3,7 @@ import type { Delegation } from './types.ts';
 export const CATS: [string, string, string][] = [
   ['users', 'Usuarios', 'Users'], ['logon', 'Actividad e inicio de sesión', 'Activity and logon'], ['password', 'Contraseñas', 'Passwords'], ['priv', 'Acceso privilegiado', 'Privileged access'], ['groups', 'Grupos', 'Groups'],
   ['computers', 'Equipos y servidores', 'Computers and servers'], ['service', 'Cuentas de servicio', 'Service accounts'], ['security', 'Riesgos de seguridad', 'Security risks'], ['perms', 'Permisos y delegación', 'Permissions and delegation'], ['changes', 'Cambios', 'Changes'],
-  ['quality', 'Calidad de los datos', 'Data quality'], ['gpo', 'Directivas de grupo', 'Group Policy'], ['infra', 'Dominio e infraestructura', 'Domain and infrastructure'], ['mail', 'Correo y Exchange', 'Email and Exchange'], ['ldap', 'LDAP general', 'General LDAP'],
+  ['quality', 'Calidad de los datos', 'Data quality'], ['gpo', 'Directivas de grupo', 'Group Policy'], ['infra', 'Dominio e infraestructura', 'Domain and infrastructure'], ['mail', 'Correo y Exchange', 'Email and Exchange'], ['ldap', 'LDAP general', 'General LDAP'], ['cloud', 'Microsoft 365 y Entra ID', 'Microsoft 365 and Entra ID'],
 ];
 /**
  * Evidence packs. Each one gathers the reports that usually answer the access questions of that standard.

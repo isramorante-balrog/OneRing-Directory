@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AppWindow, Copy, Globe, Search, ShieldAlert, ShieldQuestion, Trash2 } from 'lucide-react';
 import type { PromptReq, Row, WebAccess } from '../../shared/types.ts';
-import { newConn } from '../../shared/types.ts';
+import { newConn, newTenant } from '../../shared/types.ts';
 import { call, explain, inBrowser, L, on, when } from '../bridge.ts';
 import { act, closeModal, confirm, connName, fail, get, go, open, openReport, set, showObject, toast, useStore, type Page } from '../store.ts';
 import { Busy, Check, Dialog, Field, IconBtn, KindIcon, kindName } from '../ui/kit.tsx';
@@ -28,12 +28,12 @@ export function Prompt({ id, req }: { id: string; req: PromptReq }) {
 const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 /** One box to reach every object, report and screen. */
 export function Palette() {
-  const doc = useStore(s => s.doc!), reports = useStore(s => s.reports), scope = useStore(s => s.scope), [t, setT] = useState(''), [rows, setRows] = useState<Row[]>([]), [busy, setBusy] = useState(false), [at, setAt] = useState(0);
-  useEffect(() => { if (t.trim().length < 2 || !scope.length) { setRows([]); return; } let live = true; setBusy(true); const h = setTimeout(() => { call('dir:find', t, scope, undefined, 12).then(r => { if (live) { setRows(r); setBusy(false); } }, () => { if (live) setBusy(false); }); }, 200); return () => { live = false; clearTimeout(h); }; }, [t]);
+  const doc = useStore(s => s.doc!), reports = useStore(s => s.reports), scope = useStore(s => s.scope), where = [...scope, ...doc.tenants.filter(x => x.mode === 'app' || x.signedIn).map(x => x.id)], [t, setT] = useState(''), [rows, setRows] = useState<Row[]>([]), [busy, setBusy] = useState(false), [at, setAt] = useState(0);
+  useEffect(() => { if (t.trim().length < 2 || !where.length) { setRows([]); return; } let live = true; setBusy(true); const h = setTimeout(() => { call('dir:find', t, where, undefined, 12).then(r => { if (live) { setRows(r); setBusy(false); } }, () => { if (live) setBusy(false); }); }, 200); return () => { live = false; clearTimeout(h); }; }, [t]);
   const items = useMemo(() => {
     const words = fold(t).split(/\s+/).filter(Boolean), hit = (x: string) => words.every(w => fold(x).includes(w));
-    const pages: [Page, string][] = [['home', L('Inicio', 'Home')], ['explorer', L('Explorador', 'Explorer')], ['reports', L('Reportes', 'Reports')], ['security', L('Seguridad', 'Security')], ['console', L('Consola', 'Console')], ['plans', L('Operaciones', 'Operations')], ['schedules', L('Programados', 'Scheduled')], ['recycle', L('Papelera', 'Recycle bin')], ['audit', L('Bitácora', 'Change log')], ['conns', L('Conexiones', 'Connections')]];
-    const c = scope[0] ?? doc.conns[0]?.id, does: [string, () => void][] = [...(c ? [[L('Crear usuario', 'Create user'), () => open({ type: 'new', kind: 'user', conn: c, ou: '' })], [L('Crear grupo', 'Create group'), () => open({ type: 'new', kind: 'group', conn: c, ou: '' })], [L('Importar CSV', 'Import CSV'), () => open({ type: 'csv', conn: c, ou: '' })]] as [string, () => void][] : []), [L('Agregar dominio', 'Add domain'), () => open({ type: 'conn', conn: newConn(), isNew: true })], [L('Ajustes', 'Settings'), () => open({ type: 'settings' })]];
+    const pages: [Page, string][] = [['home', L('Inicio', 'Home')], ['explorer', L('Explorador', 'Explorer')], ['cloud', 'Microsoft 365'], ['approvals', L('Aprobaciones', 'Approvals')], ['reports', L('Reportes', 'Reports')], ['security', L('Seguridad', 'Security')], ['console', L('Consola', 'Console')], ['plans', L('Operaciones', 'Operations')], ['schedules', L('Programados', 'Scheduled')], ['recycle', L('Papelera', 'Recycle bin')], ['audit', L('Bitácora', 'Change log')], ['conns', L('Conexiones', 'Connections')]];
+    const c = scope[0] ?? doc.conns[0]?.id, does: [string, () => void][] = [...(c ? [[L('Crear usuario', 'Create user'), () => open({ type: 'new', kind: 'user', conn: c, ou: '' })], [L('Crear grupo', 'Create group'), () => open({ type: 'new', kind: 'group', conn: c, ou: '' })], [L('Importar CSV', 'Import CSV'), () => open({ type: 'csv', conn: c, ou: '' })]] as [string, () => void][] : []), [L('Agregar dominio', 'Add domain'), () => open({ type: 'conn', conn: newConn(), isNew: true })], [L('Agregar organización de Microsoft 365', 'Add Microsoft 365 organization'), () => open({ type: 'tenant', tenant: newTenant(), isNew: true })], [L('Ajustes', 'Settings'), () => open({ type: 'settings' })]];
     return [
       ...rows.map(r => ({ key: r.conn + r.dn, icon: <KindIcon k={r.kind} off={r.off} />, text: String(r.cells[0]), sub: [r.cells[1], connName(r.conn)].filter(Boolean).join(' · ') || kindName(r.kind), run: () => showObject({ conn: r.conn, dn: r.dn }) })),
       ...reports.filter(r => words.length && hit(L(`${r.es} ${r.descEs}`, `${r.en} ${r.descEn}`))).slice(0, 8).map(r => ({ key: r.id, icon: <span className="glyph">R</span>, text: L(r.es, r.en), sub: L('Reporte', 'Report'), run: () => openReport(r.id) })),
