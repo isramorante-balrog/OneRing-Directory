@@ -1,0 +1,36 @@
+appId: io.github.isramorante.oneringdirectory
+productName: OneRing Directory
+copyright: Copyright © 2026 OneRing Directory contributors
+directories: { output: release, buildResources: build }
+files:
+  - dist/**
+  - package.json
+  - LICENSE
+  - THIRD_PARTY_NOTICES.md
+  - "!**/*.{pdb,map}"
+npmRebuild: false
+electronLanguages: [es, es-419, en-US]
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+artifactName: OneRing-Directory-${version}-${os}-${arch}.${ext}
+publish: null
+win:
+  target:
+    - { target: nsis, arch: [x64, arm64] }
+    - { target: zip, arch: [x64] }
+nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, buildUniversalInstaller: false }
+mac:
+  category: public.app-category.utilities
+  identity: "-"
+  target:
+    - { target: dmg, arch: [x64, arm64] }
+linux:
+  category: System
+  maintainer: isramorante-balrog
+  synopsis: Active Directory and LDAP administrator
+  syncDesktopName: true
+  target: [AppImage, deb]

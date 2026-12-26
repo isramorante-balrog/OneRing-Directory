@@ -1,0 +1,60 @@
+{
+  "name": "onering-directory",
+  "productName": "OneRing Directory",
+  "version": "1.0.0",
+  "description": "Free and open source Active Directory and LDAP administrator: bulk operations with preview and undo, audit reports, LDAP, SQL and PowerShell consoles.",
+  "license": "MIT",
+  "author": {
+    "name": "isramorante-balrog",
+    "email": "352152428+isramorante-balrog@users.noreply.github.com"
+  },
+  "homepage": "https://github.com/isramorante-balrog/OneRing-Directory",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/isramorante-balrog/OneRing-Directory.git"
+  },
+  "main": "dist/main/main.js",
+  "private": true,
+  "dependencies": {},
+  "devDependencies": {
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "lucide-react": "^1.95.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.4",
+    "tsx": "^4.0.0"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p .",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "test:lab": "tsx test/lab/lab.ts",
+    "test:e2e": "node test/e2e/smoke.mjs",
+    "test:browser": "node test/e2e/browser.mjs",
+    "test:packaged": "node test/e2e/packaged.mjs",
+    "test:update": "node test/e2e/update.mjs",
+    "dist": "npm run build && electron-builder --publish never",
+    "notices": "node scripts/notices.mjs"
+  },
+  "desktopName": "onering-directory.desktop"
+}
