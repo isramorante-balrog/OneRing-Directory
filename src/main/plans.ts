@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Action, Diff, NewKind, NewObject, ObjKind, PlanInfo, Ref, RunOpts, Settings, Step, StepState } from '../shared/types.ts';
 import { uid } from '../shared/types.ts';
+import { delegationNames } from '../shared/catalog.ts';
 import type { Audit } from './audit.ts';
 import { deletedControl, sdControl, type Directory } from './directory.ts';
 import { OID, LdapError, type Control, type LdapClient, type Mod } from './ldap/client.ts';
@@ -10,14 +11,15 @@ import { escapeFilter } from './ldap/filter.ts';
 import { escapeRdn, nameOf, normDn, parentDn, rdnOf, sameDn, splitDn } from './ldap/dn.ts';
 import { parseLdif, writeLdif, type LdifOp } from './ldif.ts';
 import { binaryAttr, encodePassword, fileTime, fillPattern, makePassword, NEVER, Obj, plainName, pretty, toFileTime, UAC } from './ad/values.ts';
-import { denyChildren, isProtected, parseSd, setProtection } from './ad/sd.ts';
+import { aceParts, changeAces, delegationAces, denyChildren, GRANTS, hasAce, isProtected, parseSd, setProtection } from './ad/sd.ts';
 
 type V = string | Buffer;
 /** What will really be sent for each step. The shared Step is only what people see. */
-interface Work { ops: LdifOp[]; password?: string; mustChange?: boolean; tree?: boolean; sd?: Buffer; undo?: LdifOp[]; undoSd?: Buffer; restore?: { to: string }; /** Folder that also needs its half of the deletion protection. */ parent?: string; controls?: Control[]; after?: LdifOp[] }
+interface Work { ops: LdifOp[]; password?: string; mustChange?: boolean; tree?: boolean; sd?: Buffer; /** Entries added to or removed from the permission list as it is at that moment. */ aces?: { list: Buffer[]; add: boolean }; undoAces?: { list: Buffer[]; add: boolean }; undo?: LdifOp[]; undoSd?: Buffer; restore?: { to: string }; /** Folder that also needs its half of the deletion protection. */ parent?: string; controls?: Control[]; after?: LdifOp[] }
 interface Plan { info: PlanInfo; steps: Step[]; work: Work[]; stop?: boolean; pause?: boolean; wake?: () => void; opts?: RunOpts; /** Each step may depend on the one before. */ ordered: boolean }
 export interface PlanDeps { dir(id: string): Directory; audit: Audit; folder: string; changed(i: PlanInfo): void; settings(): Settings; es(): boolean }
 
+const NO_GUID = '00000000-0000-0000-0000-000000000000';
 const HIDDEN = /^(unicodepwd|userpassword|sambantpassword|sambalmpassword)$/i;
 const lower = (s: string) => s.toLowerCase();
 const same = (a: Buffer[], b: Buffer[]) => a.length === b.length && a.every(x => b.some(y => y.equals(x)));
@@ -75,7 +77,7 @@ export class Plans {
   }
 
   async action(a: Action, refs: Ref[]): Promise<PlanInfo> {
-    const T = this.T.bind(this), titles: Record<Action['do'], string> = { enable: T('Habilitar', 'Enable'), disable: T('Deshabilitar', 'Disable'), unlock: T('Desbloquear', 'Unlock'), delete: T('Borrar', 'Delete'), restore: T('Restaurar', 'Restore'), move: T('Mover', 'Move'), rename: T('Renombrar', 'Rename'), password: T('Restablecer contraseña', 'Reset password'), mustChange: T('Pedir cambio de contraseña', 'Require password change'), neverExpires: T('Vencimiento de contraseña', 'Password expiry'), expire: T('Vencimiento de cuenta', 'Account expiry'), join: T('Agregar a grupos', 'Add to groups'), leave: T('Quitar de grupos', 'Remove from groups'), leaveAll: T('Quitar de todos los grupos', 'Remove from every group'), protect: T('Protección contra borrado', 'Deletion protection'), set: T('Cambiar atributos', 'Change attributes'), offboard: T('Dar de baja', 'Offboard') };
+    const T = this.T.bind(this), titles: Record<Action['do'], string> = { enable: T('Habilitar', 'Enable'), disable: T('Deshabilitar', 'Disable'), unlock: T('Desbloquear', 'Unlock'), delete: T('Borrar', 'Delete'), restore: T('Restaurar', 'Restore'), move: T('Mover', 'Move'), rename: T('Renombrar', 'Rename'), password: T('Restablecer contraseña', 'Reset password'), mustChange: T('Pedir cambio de contraseña', 'Require password change'), neverExpires: T('Vencimiento de contraseña', 'Password expiry'), expire: T('Vencimiento de cuenta', 'Account expiry'), join: T('Agregar a grupos', 'Add to groups'), leave: T('Quitar de grupos', 'Remove from groups'), leaveAll: T('Quitar de todos los grupos', 'Remove from every group'), protect: T('Protección contra borrado', 'Deletion protection'), set: T('Cambiar atributos', 'Change attributes'), offboard: T('Dar de baja', 'Offboard'), delegate: a.do === 'delegate' && !a.on ? T('Quitar delegación', 'Remove delegation') : T('Delegar control', 'Delegate control') };
     const p = this.make(titles[a.do], a.do, ['delete', 'offboard', 'leaveAll'].includes(a.do) || refs.length >= 100);
     try {
       const by = new Map<string, string[]>(), seen = new Set<string>();
@@ -88,6 +90,7 @@ export class Plans {
     if (dir.conn.readOnly) throw new Error('This connection is read-only');
     await dir.open();
     const T = this.T.bind(this), ad = dir.isAd, conn = dir.conn.id;
+    if (a.do === 'delegate') { await this.delegation(p, dir, dns, a); return; }
     if (a.do === 'join' || a.do === 'leave') { await this.membership(p, dir, dns, a.groups, a.do === 'join'); return; }
     const attrs = new Set(RAW);
     const want: Partial<Record<Action['do'], string[]>> = { unlock: ['lockoutTime', 'pwdAccountLockedTime'], password: ['pwdLastSet', 'lockoutTime'], mustChange: ['pwdLastSet'], expire: ['accountExpires'], leaveAll: ['memberOf'], offboard: ['memberOf', 'description', 'manager'], restore: ['lastKnownParent', 'msDS-LastKnownRDN', 'isRecycled', 'cn', 'ou'], delete: ['isCriticalSystemObject', 'nTSecurityDescriptor'], protect: ['nTSecurityDescriptor'], move: ['isCriticalSystemObject'], disable: ['nsAccountLock'], enable: ['nsAccountLock'] };
@@ -152,6 +155,21 @@ export class Plans {
     }
     // The deepest objects go first, so that a folder is empty by the time its turn comes.
     if (a.do === 'delete') { const order = p.steps.map((_s, i) => i).sort((x, y) => splitDn(p.steps[y]!.dn).length - splitDn(p.steps[x]!.dn).length || x - y); p.work = order.map(i => p.work[i]!); p.steps = order.map((i, n) => ({ ...p.steps[i]!, i: n })); }
+  }
+  private async delegation(p: Plan, dir: Directory, dns: string[], a: Extract<Action, { do: 'delegate' }>): Promise<void> {
+    const T = this.T.bind(this); if (!dir.isAd) throw new Error('Only Active Directory can delegate control');
+    if (!a.what.length) throw new Error('Choose at least one permission');
+    const to = await dir.read(a.to, ['objectSid', ...RAW]), sid = to?.sid(); if (!to || !sid) throw new Error('Choose the group or person who receives the permission');
+    const names = [...new Set(a.what.flatMap(w => GRANTS[w].flatMap(g => g.attr ?? [])))], ids = names.length ? await dir.attrGuids(names) : new Map<string, string>(), list = delegationAces(sid, a.what, n => ids.get(lower(n)));
+    const got = await dir.readMany(dns, [...RAW, 'nTSecurityDescriptor'], undefined, [sdControl(4)]), titles = delegationNames(this.d.es());
+    for (const dn of dns) {
+      const o = got.get(lower(dn)), b = o?.raw('nTSecurityDescriptor'), base = { conn: dir.conn.id, dn: o?.dn ?? dn, name: o ? label(o) : nameOf(dn), kind: o?.kind ?? 'other' as ObjKind, op: 'modify' as const };
+      const skip = (note: string) => this.put(p, { ...base, diff: [], state: 'skip', note }, { ops: [] });
+      if (!o) { skip(T('Ya no existe', 'No longer exists')); continue; } if (!['ou', 'container', 'domain'].includes(o.kind)) { skip(T('Solo se delega sobre carpetas', 'Only folders can be delegated')); continue; } if (!b) { skip(T('No se pudieron leer sus permisos', 'Its permissions could not be read')); continue; }
+      const todo = list.filter(x => hasAce(b, x) !== a.on); if (!todo.length) { skip(a.on ? T('Ya tiene esos permisos', 'Already has those permissions') : T('No tiene esos permisos', 'Does not have those permissions')); continue; }
+      const what = a.what.map(w => `${label(to)}: ${titles[w]}`);
+      this.put(p, { ...base, diff: [{ attr: T('Delegación', 'Delegation'), before: a.on ? [] : what, after: a.on ? what : [] }] }, { ops: [], aces: { list: todo, add: a.on }, undoAces: { list: todo, add: !a.on } });
+    }
   }
   private moveStep(p: Plan, dir: Directory, o: Obj, to: string): void {
     const from = parentDn(o.dn), r = rdnOf(o.dn), base = { conn: dir.conn.id, dn: o.dn, name: label(o), kind: o.kind };
@@ -335,7 +353,7 @@ export class Plans {
     for (let i = src.steps.length - 1; i >= 0; i--) {
       const s = src.steps[i]!, w = src.work[i]!; if (s.state !== 'done' || !s.canUndo) continue;
       const u = w.undo ?? [], last = u.at(-1), dn = last ? last.dn : s.dn;
-      this.put(p, { conn: s.conn, dn: w.undoSd ? s.dn : dn, name: s.name, kind: s.kind, op: last?.op === 'delete' ? 'delete' : last?.op === 'rename' ? 'move' : 'modify', diff: s.diff.map(d => ({ attr: d.attr, before: d.after, after: d.before })) }, { ops: u, sd: w.undoSd, after: undefined });
+      this.put(p, { conn: s.conn, dn: w.undoSd || w.undoAces ? s.dn : dn, name: s.name, kind: s.kind, op: last?.op === 'delete' ? 'delete' : last?.op === 'rename' ? 'move' : 'modify', diff: s.diff.map(d => ({ attr: d.attr, before: d.after, after: d.before })) }, { ops: u, sd: w.undoSd, aces: w.undoAces, undoAces: w.aces, after: undefined });
       this.links.set(p.steps.at(-1)!, { plan: src, i });
     }
     if (!p.steps.length) { this.all.delete(p.info.id); throw new Error('There is nothing that can be undone in this operation'); }
@@ -343,7 +361,7 @@ export class Plans {
   }
   private links = new WeakMap<Step, { plan: Plan; i: number }>();
 
-  retry(id: string): PlanInfo { const p = this.get(id); if (['running', 'paused'].includes(p.info.state)) throw new Error('The operation is still running'); p.steps.forEach((s, i) => { const w = p.work[i]!; if (s.state === 'error' && (w.ops.length || w.password || w.sd || w.restore)) { s.state = 'ready'; s.error = undefined; } }); return this.ready(p); }
+  retry(id: string): PlanInfo { const p = this.get(id); if (['running', 'paused'].includes(p.info.state)) throw new Error('The operation is still running'); p.steps.forEach((s, i) => { const w = p.work[i]!; if (s.state === 'error' && (w.ops.length || w.password || w.sd || w.aces || w.restore)) { s.state = 'ready'; s.error = undefined; } }); return this.ready(p); }
   steps(id: string, from: number, n: number, only?: StepState): { steps: Step[]; count: number } { const l = this.get(id).steps, f = only ? l.filter(s => s.state === only) : l; return { steps: f.slice(from, from + n), count: f.length }; }
   pause(id: string, on: boolean): void { const p = this.get(id); if (!['running', 'paused'].includes(p.info.state)) return; p.pause = on; p.info.state = on ? 'paused' : 'running'; if (!on) p.wake?.(); this.d.changed(p.info); }
   cancel(id: string): void { const p = this.get(id); p.stop = true; p.wake?.(); }
@@ -371,7 +389,7 @@ export class Plans {
             while (p.pause && !p.stop) await new Promise<void>(ok => { p.wake = ok; });
             if (p.stop) return;
             const s = p.steps[slice[k++]!]!, w = p.work[s.i]!, dir = this.d.dir(s.conn), t = Date.now();
-            try { await this.exec(dir, s, w); s.state = 'done'; s.error = undefined; s.canUndo = !!w.undo?.length || !!w.undoSd; fails = 0; const l = this.links.get(s); if (l) { const f = l.plan.steps[l.i]!; f.state = 'undone'; f.canUndo = false; this.d.changed(this.count(l.plan)); } }
+            try { await this.exec(dir, s, w); s.state = 'done'; s.error = undefined; s.canUndo = !!w.undo?.length || !!w.undoSd || !!w.undoAces; fails = 0; const l = this.links.get(s); if (l) { const f = l.plan.steps[l.i]!; f.state = 'undone'; f.canUndo = false; this.d.changed(this.count(l.plan)); } }
             catch (e) { s.state = 'error'; s.error = e instanceof Error ? e.message : String(e); if (o.stopAfter && ++fails >= o.stopAfter) { p.stop = true; p.info.note = this.T(`Se detuvo tras ${fails} errores seguidos`, `Stopped after ${fails} errors in a row`); } }
             s.ms = Date.now() - t;
             rows.push({ at: Date.now(), who: dir.who, conn: dir.conn.name, host: dir.info.host ?? '', op: s.op, dn: s.dn, diff: s.diff, ok: s.state === 'done', error: s.error, reason: p.info.reason, plan: p.info.id });
@@ -399,6 +417,10 @@ export class Plans {
         const next = b && denyChildren(b); if (next) await c.modify(w.parent, [{ op: 'replace', attr: 'nTSecurityDescriptor', values: [next] }], [sdControl(4)]);
       }
       if (w.sd) await c.modify(s.dn, [{ op: 'replace', attr: 'nTSecurityDescriptor', values: [w.sd] }], [sdControl(4)]);
+      if (w.aces) {
+        const b = new Obj((await c.read(s.dn, ['nTSecurityDescriptor'], [sdControl(4)])) ?? { dn: s.dn, attrs: {} }).raw('nTSecurityDescriptor'); if (!b) throw new Error('You do not have permission to read the permissions of this object');
+        await c.modify(s.dn, [{ op: 'replace', attr: 'nTSecurityDescriptor', values: [changeAces(b, w.aces.list, w.aces.add)] }], [sdControl(4)]);
+      }
       if (w.restore) await c.modify(s.dn, [{ op: 'delete', attr: 'isDeleted', values: [] }, { op: 'replace', attr: 'distinguishedName', values: [w.restore.to] }], [deletedControl]);
       if (w.password) { if (dir.isAd) await c.modify(s.dn, [{ op: 'replace', attr: 'unicodePwd', values: [encodePassword(w.password)] }, ...(w.mustChange ? [{ op: 'replace' as const, attr: 'pwdLastSet', values: ['0'] }] : [])]); else await c.setPassword(s.dn, w.password); }
       for (const op of w.after ?? []) await apply(c, op);
@@ -435,6 +457,11 @@ export class Plans {
       }
       if (w.password) out.push(`Set-ADAccountPassword -Identity ${q(s.dn)} -Reset -NewPassword (Read-Host -AsSecureString ${q(s.name)})`);
       if (w.restore) out.push(`Restore-ADObject -Identity ${q(s.dn)} -TargetPath ${q(parentDn(w.restore.to))}`);
+      if (w.aces) {
+        out.push(`$Acl = Get-Acl -Path ${q(`AD:\\${s.dn}`)}`);
+        for (const x of w.aces.list.map(aceParts)) out.push(`$Acl.${w.aces.add ? 'AddAccessRule' : 'RemoveAccessRuleSpecific'}([DirectoryServices.ActiveDirectoryAccessRule]::new([Security.Principal.SecurityIdentifier]${q(x.sid)}, [DirectoryServices.ActiveDirectoryRights]${x.mask}, 'Allow', [guid]${q(x.object || NO_GUID)}, '${x.below ? 'Descendents' : 'All'}', [guid]${q(x.on || NO_GUID)}))`);
+        out.push(`Set-Acl -Path ${q(`AD:\\${s.dn}`)} -AclObject $Acl`);
+      }
       if (w.sd) out.push(`Set-ADObject -Identity ${q(s.dn)} -ProtectedFromAccidentalDeletion $${s.diff[0]!.after[0] === this.T('Protegido', 'Protected') ? 'true' : 'false'}`);
     });
     return out.join('\r\n') + '\r\n';

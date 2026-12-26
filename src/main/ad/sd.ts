@@ -1,4 +1,5 @@
-import { guidText, sidText } from './values.ts';
+import type { Delegation } from '../../shared/types.ts';
+import { guidBytes, guidText, sidBytes, sidText } from './values.ts';
 
 export interface Ace { allow: boolean; mask: number; sid: string; object?: string; inheritedType?: string; inherited: boolean; inheritOnly: boolean; type: number }
 export interface Sd { owner: string; group: string; protected: boolean; dacl: Ace[] | null }
@@ -98,3 +99,56 @@ export const WELL_KNOWN: Record<string, [string, string]> = {
 };
 /** Accounts that are expected to hold strong rights: SYSTEM, administrators and the built-in admin groups of the domain. */
 export const isAdminSid = (sid: string): boolean => /^S-1-5-(18|9|10|32-544|32-548|32-550|32-551|32-549)$|^S-1-3-0$/.test(sid) || /^S-1-5-21-.*-(500|498|512|516|518|519|526|527)$/.test(sid);
+
+/* ---------- delegation ---------- */
+const CLASS = { user: 'bf967aba-0de6-11d0-a285-00aa003049e2', group: 'bf967a9c-0de6-11d0-a285-00aa003049e2', computer: 'bf967a86-0de6-11d0-a285-00aa003049e2' };
+/** A permission for one kind of object under a folder. `attrs` are named and looked up in the schema of each domain. */
+interface Grant { mask: number; object?: string; attr?: string; on?: string; optional?: boolean }
+const RW = 0x30, READ = 0x10, CONTROL = 0x100, FULL = 0xf01ff, CHILD = 3, fields = (on: string, ...l: string[]): Grant[] => l.map(attr => ({ mask: RW, attr, on }));
+export const GRANTS: Record<Delegation, Grant[]> = {
+  passwords: [{ mask: CONTROL, object: GUID.resetPassword, on: CLASS.user }, ...fields(CLASS.user, 'pwdLastSet', 'lockoutTime')],
+  unlock: fields(CLASS.user, 'lockoutTime'),
+  enable: fields(CLASS.user, 'userAccountControl'),
+  profile: fields(CLASS.user, 'displayName', 'givenName', 'sn', 'title', 'department', 'company', 'manager', 'physicalDeliveryOfficeName', 'telephoneNumber', 'mobile', 'mail', 'description', 'streetAddress', 'l', 'st', 'postalCode', 'co', 'employeeID'),
+  users: [{ mask: CHILD, object: CLASS.user }, { mask: FULL, on: CLASS.user }],
+  members: fields(CLASS.group, 'member'),
+  groups: [{ mask: CHILD, object: CLASS.group }, { mask: FULL, on: CLASS.group }],
+  computers: [{ mask: CHILD, object: CLASS.computer }, { mask: FULL, on: CLASS.computer }],
+  laps: [{ mask: CONTROL | READ, attr: 'ms-Mcs-AdmPwd', on: CLASS.computer, optional: true }, { mask: CONTROL | READ, attr: 'msLAPS-Password', on: CLASS.computer, optional: true }, { mask: READ, attr: 'msLAPS-PasswordExpirationTime', on: CLASS.computer, optional: true }],
+  gpo: [{ mask: RW, attr: 'gPLink' }, { mask: RW, attr: 'gPOptions' }],
+};
+/** The permission entries of some delegations. `guid` finds an attribute in the schema. Attributes the domain does not have are an error, unless they belong to an optional product. */
+export function delegationAces(sid: string, what: Delegation[], guid: (attr: string) => string | undefined): Buffer[] {
+  const out: Buffer[] = [];
+  for (const w of what) {
+    const before = out.length;
+    for (const g of GRANTS[w]) {
+      const object = g.attr ? guid(g.attr) : g.object;
+      if (g.attr && !object) { if (g.optional) continue; throw new Error(`The schema has no attribute called ${g.attr}`); }
+      // Rules about objects under the folder do not touch the folder itself.
+      out.push(allowAce(sid, g.mask, object, g.on, g.on ? 2 | 8 : 2));
+    }
+    if (out.length === before) throw new Error('This domain does not have LAPS');
+  }
+  return out.filter((a, i) => out.findIndex(b => b.equals(a)) === i);
+}
+function allowAce(sid: string, mask: number, object: string | undefined, on: string | undefined, flags: number): Buffer {
+  const s = sidBytes(sid), typed = object || on, head = Buffer.alloc(typed ? 12 : 8);
+  head[0] = typed ? 5 : 0; head[1] = flags; head.writeUInt32LE(mask, 4);
+  if (typed) head.writeUInt32LE((object ? 1 : 0) | (on ? 2 : 0), 8);
+  const a = Buffer.concat([head, ...(object ? [guidBytes(object)] : []), ...(on ? [guidBytes(on)] : []), s]);
+  a.writeUInt16LE(a.length, 2); return a;
+}
+export const hasAce = (b: Buffer, ace: Buffer): boolean => listOf(b).aces.some(a => a.equals(ace));
+/** Adds or removes exactly these entries. The rest stays as it is, in the order Windows expects: denied, allowed, inherited. */
+export function changeAces(b: Buffer, change: Buffer[], add: boolean): Buffer {
+  const { control, revision, aces } = listOf(b), kept = aces.filter(a => !change.some(c => c.equals(a)));
+  if (add) { const at = kept.findIndex(a => (a[1]! & 16) !== 0); kept.splice(at < 0 ? kept.length : at, 0, ...change); }
+  return build(control, Math.max(revision, 4), kept);
+}
+/** One entry, taken apart for the PowerShell script. */
+export function aceParts(a: Buffer): { sid: string; mask: number; object: string; on: string; below: boolean } {
+  const typed = a[0] === 5, f = typed ? a.readUInt32LE(8) : 0; let p = typed ? 12 : 8, object = '', on = '';
+  if (f & 1) { object = guidText(a, p); p += 16; } if (f & 2) { on = guidText(a, p); p += 16; }
+  return { sid: sidText(a, p), mask: a.readUInt32LE(4), object, on, below: (a[1]! & 8) !== 0 };
+}

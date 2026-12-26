@@ -64,7 +64,10 @@ export type Action =
   | { do: 'join'; groups: string[] } | { do: 'leave'; groups: string[] } | { do: 'leaveAll' }
   | { do: 'protect'; on: boolean }
   | { do: 'set'; changes: { attr: string; mode: 'replace' | 'add' | 'remove' | 'clear'; values: string[] }[] }
-  | { do: 'offboard'; to?: string; note: string };
+  | { do: 'offboard'; to?: string; note: string }
+  | { do: 'delegate'; to: string; what: Delegation[]; on: boolean };
+/** Permissions over a folder that can be given to a person or a group. */
+export type Delegation = 'passwords' | 'unlock' | 'enable' | 'profile' | 'users' | 'members' | 'groups' | 'computers' | 'laps' | 'gpo';
 export interface NewObject { kind: NewKind; conn: string; ou: string; attrs: Record<string, string | string[]>; password?: string; mustChange?: boolean; enabled?: boolean; groups?: string[]; groupType?: number; /** Attributes that were made up from a pattern: when the value is taken, a number is added instead of failing. */ auto?: string[] }
 
 export type StepState = 'ready' | 'skip' | 'done' | 'error' | 'undone';

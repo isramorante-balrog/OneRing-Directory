@@ -226,6 +226,11 @@ export class Directory {
     try { for (const o of await this.all({ base: this.info.schema!, scope: 'one', filter: '(schemaIDGUID=*)', attrs: ['schemaIDGUID', 'lDAPDisplayName'] })) { const g = o.raw('schemaIDGUID'); if (g?.length === 16) m.set(guidText(g), o.str('lDAPDisplayName')); } } catch { /* they stay as numbers */ }
     return m;
   }
+  /** Numbers that permissions use for some attributes. The ones the schema does not have are left out. */
+  async attrGuids(names: string[]): Promise<Map<string, string>> {
+    const l = await this.all({ base: this.info.schema!, scope: 'one', filter: `(|${names.map(n => `(lDAPDisplayName=${escapeFilter(n)})`).join('')})`, attrs: ['lDAPDisplayName', 'schemaIDGUID'] });
+    return new Map(l.map(o => [o.str('lDAPDisplayName').toLowerCase(), guidText(o.raw('schemaIDGUID')!)]));
+  }
   /** When each attribute changed for the last time, and on which domain controller. */
   async meta(dn: string): Promise<{ attr: string; at: number; version: number; where: string }[]> {
     const o = await this.read(dn, ['msDS-ReplAttributeMetaData']);

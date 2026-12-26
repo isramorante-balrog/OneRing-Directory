@@ -36,6 +36,7 @@ database mdb
 suffix "dc=shire,dc=test"
 rootdn "cn=admin,dc=shire,dc=test"
 rootpw $PW
+maxsize 1073741824
 directory $s/data
 index objectClass,uid,cn,mail eq
 access to attrs=userPassword by self write by anonymous auth by * none

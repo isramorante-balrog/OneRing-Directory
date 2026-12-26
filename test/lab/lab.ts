@@ -93,6 +93,16 @@ await step('deletion protection', async () => {
   const p = await plans.action({ do: 'delete' }, [{ conn: 'riv', dn: at }]); eq(p.skip, 1); await throws(() => riv.writer().then(c => c.delete(at)), /insufficientAccess|50/);
   const before = (await riv.acl(at, true)).aces.length; await act({ do: 'protect', on: false }, [at]); eq((await riv.acl(at, true)).aces.length, before - 1); await has('perm-unprotected', at);
 });
+await step('delegation: the help desk can reset passwords there, and nothing else', async () => {
+  const at = P, sam = `caro${run}`, sign = async () => { const { LdapClient } = await import('../../src/main/ldap/client.ts'), c = await LdapClient.connect({ host: AD, port: 636, security: 'ldaps', trust: async () => true }); await c.bind(`${sam}@rivendell.test`, 'Mellon-2026-c'); return c; };
+  await act({ do: 'password', mode: 'same', password: 'Mellon-2026-c', mustChange: false, unlock: false }, [u('caro')]); await act({ do: 'enable' }, [u('caro')]); const reset = async () => { const { encodePassword } = await import('../../src/main/ad/values.ts'), c = await sign(); try { await c.modify(u('beto'), [{ op: 'replace', attr: 'unicodePwd', values: [encodePassword('Otra-Clave-2026')] }]); } finally { await c.unbind(); } };
+  await throws(reset, /insufficientAccess|50/); const before = (await riv.acl(at, true)).aces.length;
+  await act({ do: 'join', groups: [g('a')] }, [u('caro')]); const p = await act({ do: 'delegate', to: g('a'), what: ['passwords', 'members'], on: true }, [at]); await reset();
+  const c = await sign(); try { await throws(() => c.modify(u('beto'), [{ op: 'replace', attr: 'title', values: ['x'] }]), /insufficientAccess|50/); await throws(() => c.delete(u('beto')), /insufficientAccess|50/); } finally { await c.unbind(); }
+  const again = await plans.action({ do: 'delegate', to: g('a'), what: ['passwords'], on: true }, [{ conn: 'riv', dn: at }]); eq(again.skip, 1); ok(plans.asPwsh(p.id).includes('AddAccessRule'), 'script');
+  await go(await plans.undo(p.id)); eq((await riv.acl(at, true)).aces.length, before); await throws(reset, /insufficientAccess|50/);
+  for (const w of ['unlock', 'enable', 'profile', 'users', 'groups', 'computers', 'gpo'] as const) { const d = await act({ do: 'delegate', to: u('caro'), what: [w], on: true }, [at]); eq(d.done, 1, w); await act({ do: 'delegate', to: u('caro'), what: [w], on: false }, [at]); } eq((await riv.acl(at, true)).aces.length, before); await act({ do: 'leave', groups: [g('a')] }, [u('caro')]);
+});
 await step('offboard and undo', async () => {
   const p = await act({ do: 'offboard', to: `OU=Old,${T}`, note: 'RH-55' }, [u('beto')]); const o = (await riv.read(`CN=beto${run},OU=Old,${T}`, ['memberOf', 'description', 'userAccountControl']))!; eq([o.list('memberOf').length, o.uac(2)], [0, true]); ok(o.str('description').includes('RH-55'), 'note');
   await go(await plans.undo(p.id)); const b = (await riv.read(u('beto'), ['memberOf', 'userAccountControl', 'description']))!; eq([b.list('memberOf').length, b.uac(2), b.str('description')], [3, false, 'pass: Secreta1']);

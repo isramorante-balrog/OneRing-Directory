@@ -1,3 +1,4 @@
+import type { Delegation } from './types.ts';
 /** Categories of the report library: id, Spanish and English. */
 export const CATS: [string, string, string][] = [
   ['users', 'Usuarios', 'Users'], ['logon', 'Actividad e inicio de sesión', 'Activity and logon'], ['password', 'Contraseñas', 'Passwords'], ['priv', 'Acceso privilegiado', 'Privileged access'], ['groups', 'Grupos', 'Groups'],
@@ -21,3 +22,17 @@ export const PACKS: { id: string; es: string; en: string; des: string; den: stri
   { id: 'edu', es: 'Educación', en: 'Education', des: 'Altas y bajas masivas, cuentas vencidas, inactivas y datos personales.', den: 'Mass joiners and leavers, expired and inactive accounts and personal data.' },
   { id: 'risk', es: 'Revisión de seguridad de AD', en: 'AD security review', des: 'Kerberos, delegación, permisos peligrosos y configuración del dominio.', den: 'Kerberos, delegation, dangerous permissions and domain settings.' },
 ];
+/** What can be delegated over a folder: name and explanation. */
+export const DELEGATIONS: [Delegation, string, string, string, string][] = [
+  ['passwords', 'Restablecer contraseñas y desbloquear', 'Reset passwords and unlock', 'Lo habitual para la mesa de ayuda.', 'The usual choice for a help desk.'],
+  ['unlock', 'Solo desbloquear cuentas', 'Only unlock accounts', 'Sin poder cambiar contraseñas.', 'Without being able to change passwords.'],
+  ['enable', 'Habilitar y deshabilitar cuentas', 'Enable and disable accounts', 'Incluye las demás opciones de la cuenta, como que la contraseña no venza.', 'Includes the other account options, such as a password that never expires.'],
+  ['profile', 'Editar datos de contacto y puesto', 'Edit contact and job details', 'Nombre, puesto, departamento, jefe, teléfonos, correo y dirección.', 'Name, job title, department, manager, phones, email and address.'],
+  ['users', 'Crear, administrar y borrar usuarios', 'Create, manage and delete users', 'Control total sobre los usuarios de la carpeta.', 'Full control over the users in the folder.'],
+  ['members', 'Cambiar los miembros de los grupos', 'Change group members', 'Sin crear ni borrar grupos.', 'Without creating or deleting groups.'],
+  ['groups', 'Crear, administrar y borrar grupos', 'Create, manage and delete groups', 'Control total sobre los grupos de la carpeta.', 'Full control over the groups in the folder.'],
+  ['computers', 'Crear, administrar y borrar equipos', 'Create, manage and delete computers', 'Para quien une equipos al dominio.', 'For whoever joins computers to the domain.'],
+  ['laps', 'Leer contraseñas de LAPS', 'Read LAPS passwords', 'La contraseña del administrador local de cada equipo.', 'The password of the local administrator of each computer.'],
+  ['gpo', 'Vincular directivas de grupo', 'Link group policies', 'Vincular y quitar directivas de la carpeta, sin editarlas.', 'Link and unlink policies on the folder, without editing them.'],
+];
+export const delegationNames = (es: boolean): Record<Delegation, string> => Object.fromEntries(DELEGATIONS.map(d => [d[0], d[es ? 1 : 2]])) as Record<Delegation, string>;
