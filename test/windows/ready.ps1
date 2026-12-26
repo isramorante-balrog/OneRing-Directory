@@ -24,6 +24,8 @@ Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa SCENoApplyLegacyAudi
 # User accounts, security groups, computer accounts, directory changes, sign-in and Kerberos, by identifier because names are translated.
 foreach ($Id in '0CCE9235', '0CCE9237', '0CCE9236', '0CCE923C', '0CCE9215', '0CCE9242') { auditpol /set "/subcategory:{$Id-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable }
 Import-Module ActiveDirectory
+# The drive is not there when the module loaded before the directory answered.
+if (-not (Test-Path AD:)) { New-PSDrive -Name AD -PSProvider ActiveDirectory -Root '' -Server localhost | Out-Null }
 $Acl = Get-Acl 'AD:\DC=rivendell,DC=test' -Audit
 $Everyone = [Security.Principal.SecurityIdentifier]'S-1-1-0'
 $Acl.AddAuditRule([DirectoryServices.ActiveDirectoryAuditRule]::new($Everyone, 'CreateChild, DeleteChild, Delete, DeleteTree, WriteProperty, WriteDacl, WriteOwner', 'Success', [DirectoryServices.ActiveDirectorySecurityInheritance]::All))

@@ -21,9 +21,13 @@ async function main(): Promise<void> {
     let pkg = () => ''; const c = await LdapClient.connect({ host: dc, port: security === 'ldaps' ? 636 : 389, security, trust: async () => true });
     try { await c.bindSession(async (spn, seal, binding) => { const s = await win.session(spn, undefined, seal, binding); pkg = () => s.pkg; return s; }); const who = (await c.extended('1.3.6.1.4.1.4203.1.11.3'))?.toString(); ok(/RIVENDELL\\administrator/i.test(who ?? ''), `who: ${who}`); return `${who} ${pkg()}`; } finally { await c.unbind(); }
   });
+  await step('an account typed for Windows uses Kerberos', async () => {
+    const c = await LdapClient.connect({ host: dc, port: 389, security: 'sealed' }); let pkg = () => '';
+    try { await c.bindSession(async (spn, seal, binding) => { const s = await win.session(spn, { username: 'RIVENDELL\\administrator', password: PW }, seal, binding); pkg = () => s.pkg; return s; }); const n = (await c.all({ base: `CN=Schema,CN=Configuration,${B}`, attrs: ['*'] })).length; ok(n > 1500, String(n)); return `${pkg()} ${n}`; } finally { await c.unbind(); }
+  });
   await step('a wrong binding is refused, so the sign-in is really tied to the certificate', async () => {
     const c = await LdapClient.connect({ host: dc, port: 636, security: 'ldaps', trust: async () => true });
-    try { await c.bindSession((spn, seal) => win.session(spn, undefined, seal, Buffer.concat([Buffer.from('tls-server-end-point:'), Buffer.alloc(32, 7)]))); } catch (e) { return String(e); } finally { c.destroy(); } throw new Error('it was accepted');
+    try { await c.bindSession((spn, seal) => win.session(spn, undefined, seal, Buffer.concat([Buffer.from('tls-server-end-point:'), Buffer.alloc(32, 7)]))); } catch (e) { ok(!/sign\/seal/.test(String(e)), String(e)); return String(e); } finally { c.destroy(); } throw new Error('it was accepted');
   });
   await step('large answers and parallel work through the sealed session', async () => {
     await sealed.open(); const [a, b] = await Promise.all([sealed.all({ base: sealed.info.schema!, attrs: ['*'] }), session.open().then(() => session.all({ base: session.info.schema!, attrs: ['*'] }))]); ok(a.length > 1500 && a.length === b.length, `${a.length} and ${b.length}`);
@@ -42,7 +46,7 @@ async function main(): Promise<void> {
   await step('who touched one object', async () => { const { rows } = await whoTouched(session, { conn: 'x', dn: user }, 1, true); ok(rows.some(r => r.detail === 'title: Uno → Dos') && rows.some(r => r.what === 'Agregó al grupo') && rows.some(r => r.what === 'Habilitó la cuenta'), JSON.stringify(rows)); return `${rows.length} rows`; });
   await step('failed sign-ins and policies', async () => { const { deeds } = await whoDid(session, 'failed', 1, true); ok(deeds.some(d => d.name.startsWith(sam)), JSON.stringify(deeds.slice(0, 5))); return `${JSON.stringify(deeds.find(d => d.name.startsWith(sam)))} policy ${(await whoDid(session, 'policy', 1, true)).deeds.length}`; });
   await step('what the domain encrypts for a group is opened', async () => {
-    const b = await win.protect(`SID=${session.info.sid}-512`, Buffer.from('hola')); ok((await session.decrypt(b)).toString() === 'hola', 'session'); ok((await typed.decrypt(b)).toString() === 'hola', 'typed');
+    const b = await win.protect(`SID=${session.info.sid}-512`, Buffer.from('hola')); for (const [n, d] of [['session', session], ['typed', typed]] as const) ok((await d.decrypt(b).catch(e => { throw new Error(`${n}: ${String(e)}`); })).toString() === 'hola', n);
     const no = await win.protect(`SID=${session.info.sid}-501`, Buffer.from('no')); await session.decrypt(no).then(() => { throw new Error('opened'); }, e => ok(/not one of those/.test(String(e)), String(e)));
   });
   await step('Windows LAPS, as Windows itself stored it', async () => {

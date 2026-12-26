@@ -61,7 +61,7 @@ namespace OneRing {
   sealed class Session : IDisposable {
     Handle cred, ctx; bool hasCred, hasCtx; Sizes sizes;
     public string Pkg = ""; public int Granted;
-    const int MUTUAL = 2, REPLAY = 4, SEQUENCE = 8, CONFIDENTIAL = 0x10, ALLOCATE = 0x100, INTEGRITY = 0x10000;
+    const int MUTUAL = 2, REPLAY = 4, SEQUENCE = 8, CONFIDENTIAL = 0x10, ALLOCATE = 0x100, INTEGRITY = 0x10000, NO_INTEGRITY = 0x800000;
     public Session(string user, string domain, string password) {
       IntPtr auth = IntPtr.Zero;
       if (user != "") { Identity id = new Identity(); id.User = user; id.UserLength = user.Length; id.Domain = domain; id.DomainLength = domain.Length; id.Password = password; id.PasswordLength = password.Length; id.Flags = 2; auth = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Identity))); Marshal.StructureToPtr(id, auth, false); }
@@ -81,7 +81,8 @@ namespace OneRing {
         if (l.Count > 0) { input = m.Alloc(Marshal.SizeOf(typeof(Desc))); Marshal.StructureToPtr(m.Bufs(l.ToArray()), input, false); }
         if (hasCtx) { old = m.Alloc(Marshal.SizeOf(typeof(Handle))); Marshal.StructureToPtr(ctx, old, false); }
         Desc o = m.Bufs(B.Of(2, 0, IntPtr.Zero)); long e; Handle next;
-        int req = ALLOCATE | MUTUAL | (seal ? REPLAY | SEQUENCE | CONFIDENTIAL | INTEGRITY : 0);
+        // Inside TLS a domain controller refuses a second layer of encryption, and the certificate already proves who it is.
+        int req = ALLOCATE | (seal ? MUTUAL | REPLAY | SEQUENCE | CONFIDENTIAL | INTEGRITY : NO_INTEGRITY);
         int r = Native.InitializeSecurityContextW(ref cred, old, spn, req, 0, 0x10, input, 0, out next, ref o, out Granted, out e);
         if (r < 0) throw new Failure("SSPI", r);
         ctx = next; hasCtx = true;

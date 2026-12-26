@@ -108,7 +108,7 @@ const CODES: Record<string, string> = {
   '80090034': 'Your account is not one of those allowed to decrypt this password', '80070005': 'Your account is not one of those allowed to decrypt this password',
 };
 function readable(t: string): Error {
-  const m = /^(SSPI|NCRYPT|LOGON) 0x([0-9a-f]{8})$/.exec(t); if (m) return new Error(CODES[m[2]!] ?? (m[1] === 'NCRYPT' ? `This password could not be decrypted (${m[2]})` : `Windows answered ${m[2]}`));
+  const m = /^(SSPI|NCRYPT|LOGON) 0x([0-9a-f]{8})$/.exec(t); if (m) return new Error(CODES[m[2]!] ? `${CODES[m[2]!]} (${m[2]})` : (m[1] === 'NCRYPT' ? `This password could not be decrypted (${m[2]})` : `Windows answered ${m[2]}`));
   if (/ConstrainedLanguage|language mode|modo de lenguaje/i.test(t)) return new Error('This computer does not let this app use its own functions of Windows');
   if (/UnauthorizedAccess/.test(t)) return new Error('Your account cannot read the security log of the controller. Add it to the group Event Log Readers');
   if (/EventLogException|RPC/.test(t)) return new Error(`The security log could not be read: ${t.replace(/^\w+: /, '')}`);

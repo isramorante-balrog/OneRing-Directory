@@ -687,6 +687,7 @@ Invoke-Command -ComputerName $Server -ArgumentList $Audit -ScriptBlock {
 Sin esto verás quién cambió cuentas y grupos, pero no el valor anterior y el nuevo de cada atributo. Primero solo se prepara y se muestra:
 
 ```powershell
+if (-not (Test-Path AD:)) { New-PSDrive -Name AD -PSProvider ActiveDirectory -Root '' -Server $Controllers[0] | Out-Null }
 $Root = "AD:\$((Get-ADDomain).DistinguishedName)"
 $Acl  = Get-Acl -Path $Root -Audit
 $Rule = [DirectoryServices.ActiveDirectoryAuditRule]::new(
