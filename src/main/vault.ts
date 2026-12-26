@@ -40,7 +40,7 @@ export function deriveKey(password: string, salt: Buffer, k = KDF): Promise<Buff
 
 export const emptyDoc = (): Doc => ({
   conns: [], queries: [], templates: [], reports: [], schedules: [], favorites: [], trusted: {}, history: [],
-  settings: { ...DEFAULT_SETTINGS }, settingsAt: 0, deleted: {},
+  settings: { ...DEFAULT_SETTINGS }, settingsAt: 0, deleted: {}, tenants: [], people: {}, decided: {},
 });
 
 const newest = <T extends { id: string; updatedAt: number }>(a: T[], b: T[], dead: Record<string, number>): T[] => {
@@ -57,6 +57,7 @@ export function mergeDocs(a: Doc, b: Doc): Doc {
   return {
     conns: newest(a.conns, b.conns, deleted), queries: newest(a.queries, b.queries, deleted), templates: newest(a.templates, b.templates, deleted),
     reports: newest(a.reports, b.reports, deleted), schedules: newest(a.schedules, b.schedules, deleted),
+    tenants: newest(a.tenants ?? [], b.tenants ?? [], deleted), identity: a.identity ?? b.identity, people: { ...b.people, ...a.people }, decided: { ...b.decided, ...a.decided },
     favorites: b.settingsAt > a.settingsAt ? b.favorites : a.favorites,
     trusted: { ...b.trusted, ...a.trusted },
     history: [...hist.values()].sort((x, y) => y.at - x.at).slice(0, 200),

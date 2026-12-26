@@ -2,8 +2,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Cell, Col, Conn, ConnInfo, Doc, Events, Format, Health, ObjKind, ObjView, Overview, PromptReq, PromptRes, Ref, Row, Rpc, Schedule, Settings, View } from '../shared/types.ts';
+import type { Cell, Col, Conn, ConnInfo, Doc, Events, Format, Health, ObjKind, ObjView, Overview, PromptReq, PromptRes, Ref, Row, Rpc, Schedule, Settings, View, Approval, PlanInfo } from '../shared/types.ts';
+import { Approvals, remap, type Place } from './approvals.ts';
 import { Audit } from './audit.ts';
+import { Cloud, type CloudHost, type Sku } from './cloud/graph.ts';
+import { cloudFind, cloudObject, cloudReports, isCloud, runCloud } from './cloud/reports.ts';
 import { column, COLS, needs } from './columns.ts';
 import { deletedControl, Directory, type Host, type SchemaAttr } from './directory.ts';
 import { EXT, fileName, stamp, toCsv, toHtml, toJson, toXlsx, zip, type Sheet } from './export.ts';
@@ -27,6 +30,7 @@ export interface EngineDeps {
   trust(host: string, fingerprint: string): Promise<void>;
   tell<K extends keyof Events>(ch: K, ...a: Events[K]): void;
   pdf(html: Buffer): Promise<Buffer>;
+  fetch: CloudHost['fetch']; browse(url: string): Promise<unknown>; commit(): Promise<unknown>; news(a: Approval): void; userName(): string;
   /** Folder for the manifests of operations and for the change log. */
   manifests: string; data: string; version: string;
 }
@@ -45,12 +49,14 @@ export class Engine {
   private typed = new Map<string, string>();
   private healths = new Map<string, Health>(); private overviews = new Map<string, Overview>();
   readonly sets = new Sets(i => this.d.tell('set', i));
-  readonly audit: Audit; readonly plans: Plans;
+  readonly audit: Audit; readonly plans: Plans; readonly approvals: Approvals;
+  private clouds = new Map<string, Cloud>();
   readonly ps = new PowerShell(o => this.d.tell('ps', o));
   private running = new Set<string>();
   constructor(private d: EngineDeps) {
     this.audit = new Audit(path.join(d.data, 'audit.jsonl'));
-    this.plans = new Plans({ dir: id => this.dir(id), audit: this.audit, folder: d.manifests, changed: i => d.tell('plan', i), settings: () => this.settings, es: () => this.es });
+    this.approvals = new Approvals({ doc: () => this.d.doc(), commit: () => d.commit(), changed: l => d.tell('approvals', l), news: a => d.news(a), userName: () => d.userName() });
+    this.plans = new Plans({ dir: id => this.dir(id), cloud: id => this.cloud(id), canAsk: () => this.approvals.on, claim: (id, i) => this.claim(id, i), finish: (id, i) => this.approvals.finish(id, i), audit: this.audit, folder: d.manifests, changed: i => d.tell('plan', i), settings: () => this.settings, es: () => this.es });
   }
   private get settings(): Settings { return this.d.doc().settings; }
   private get es(): boolean { return this.settings.lang === 'es'; }
@@ -80,18 +86,33 @@ export class Engine {
     if (!d) { d = new Directory(c, this.host); this.dirs.set(id, d); }
     return d;
   }
-  private many(ids: string[]): Directory[] { const l = [...new Set(ids)].map(i => this.dir(i)); if (!l.length) throw new Error('Choose at least one domain'); return l; }
+  /** Null when the identifier belongs to a directory. */
+  cloud(id: string): Cloud | null {
+    const t = (this.d.doc().tenants ?? []).find(x => x.id === id); if (!t) return null;
+    let c = this.clouds.get(id);
+    if (!c) {
+      const keep: CloudHost['keep'] = async (i, p) => { const x = this.d.doc().tenants.find(y => y.id === i); if (x) { Object.assign(x, p); await this.d.commit(); } };
+      c = new Cloud({ ...t }, { fetch: (u, i) => this.d.fetch(u, i), browse: u => this.d.browse(u), changed: i => this.d.tell('conn', i), keep }); this.clouds.set(id, c);
+    }
+    return c;
+  }
+  private needCloud(id: string): Cloud { const c = this.cloud(id); if (!c) throw new Error('This connection no longer exists'); return c; }
+  async signIn(id: string): Promise<ConnInfo> { const c = this.needCloud(id); await (c.t.mode === 'user' ? c.signIn() : c.open()); return c.info; }
+  async openAny(id: string): Promise<ConnInfo> { const c = this.cloud(id); if (c) { await c.open(); return c.info; } const d = this.dir(id); await d.open(); return d.info; }
+  async closeAny(id: string): Promise<void> { const c = this.cloud(id); if (c) c.close(); else await this.dir(id).close(); }
+  skus(id: string, fresh?: boolean): Promise<Sku[]> { return this.needCloud(id).skus(fresh); }
+  private many(ids: string[]): Directory[] { const l = [...new Set(ids)].filter(i => !(this.d.doc().tenants ?? []).some(t => t.id === i)).map(i => this.dir(i)); if (!l.length) throw new Error('Choose at least one domain'); return l; }
   /** Keeps what was typed for a connection that does not save its password. */
   remember(id: string, password: string): void { this.typed.set(id, password); }
   /** A saved or deleted connection starts again from zero. */
-  async changedConn(id: string): Promise<void> { const d = this.dirs.get(id); this.dirs.delete(id); await d?.close(); }
+  async changedConn(id: string): Promise<void> { const d = this.dirs.get(id); this.dirs.delete(id); this.clouds.get(id)?.close(); this.clouds.delete(id); await d?.close(); }
   async test(c: Conn): Promise<ConnInfo> {
     const d = new Directory(c, { ...this.host, changed: () => {}, askPassword: async x => { const r = await this.d.ask({ type: 'credentials', name: x.name, host: x.hosts[0] ?? x.domain, username: x.username }); return r && 'password' in r ? r : null; } });
     try { await d.open(); return { ...d.info }; } finally { await d.close(); }
   }
-  states(): ConnInfo[] { return this.d.doc().conns.map(c => this.dirs.get(c.id)?.info ?? { id: c.id, state: 'off' }); }
+  states(): ConnInfo[] { return this.d.doc().conns.map(c => this.dirs.get(c.id)?.info ?? { id: c.id, state: 'off' } as ConnInfo).concat((this.d.doc().tenants ?? []).map(t => this.clouds.get(t.id)?.info ?? { id: t.id, state: 'off' })); }
   async lock(): Promise<void> {
-    this.sets.clear(); await this.plans.clear(); this.ps.closeAll(); this.typed.clear(); this.healths.clear(); this.overviews.clear();
+    this.sets.clear(); await this.plans.clear(); this.approvals.reset(); for (const c of this.clouds.values()) c.close(); this.clouds.clear(); this.ps.closeAll(); this.typed.clear(); this.healths.clear(); this.overviews.clear();
     const l = [...this.dirs.values()]; this.dirs.clear();
     await Promise.all(l.map(d => d.close().catch(() => {})));
   }
@@ -110,8 +131,9 @@ export class Engine {
 
   async find(text: string, conns: string[], kinds?: ObjKind[], limit = 12): Promise<Row[]> {
     const t = text.trim(); if (!t) return [];
-    const out: Row[] = [];
-    await Promise.all(this.many(conns).map(async dir => {
+    const out: Row[] = [], clouds = conns.map(c => this.cloud(c)).filter(c => c !== null), dirs = conns.length > clouds.length ? this.many(conns) : [];
+    await Promise.all(clouds.map(async c => { try { for (const r of await cloudFind(c, t, kinds, limit)) out.push({ ...r, i: out.length }); } catch (e) { if (conns.length === 1) throw e; } }));
+    await Promise.all(dirs.map(async dir => {
       const row = (o: Obj) => out.push({ i: out.length, conn: dir.conn.id, dn: o.dn, kind: o.kind, off: o.disabled, cells: [o.str('displayName') || nameOf(o.dn), o.str('sAMAccountName') || o.str('uid'), o.str('mail') || o.str('description'), canonical(parentDn(o.dn))] });
       const attrs = ['objectClass', 'userAccountControl', 'displayName', 'sAMAccountName', 'uid', 'mail', 'description'];
       try {
@@ -129,6 +151,7 @@ export class Engine {
   }
 
   async object(ref: Ref): Promise<ObjView> {
+    const cl = this.cloud(ref.conn); if (cl) return cloudObject(cl, ref.dn, this.es);
     const dir = this.dir(ref.conn), ad = (await dir.open(), dir.isAd), MAX = 300;
     const o = await dir.read(ref.dn, ad ? ['*', 'canonicalName', 'msDS-User-Account-Control-Computed', 'msDS-UserPasswordExpiryTimeComputed', 'msDS-ResultantPSO', 'createTimeStamp'] : ['*', '+'], /\\0ADEL:/i.test(ref.dn) ? [deletedControl] : undefined);
     if (!o) throw new Error('This object no longer exists');
@@ -235,13 +258,15 @@ export class Engine {
 
   /* ---------- reports ---------- */
   report(id: string, conns: string[], params: Record<string, number>): string { return this.start(id, conns, params).id; }
-  private start(id: string, conns: string[], params: Record<string, number>): ResultSet { return runReport(this.sets, id, this.many(conns), params, this.es, this.d.doc().reports, this.settings.rowLimit); }
+  private start(id: string, conns: string[], params: Record<string, number>): ResultSet {
+    if (isCloud(id)) { const all = (this.d.doc().tenants ?? []).map(t => t.id), mine = conns.filter(c => all.includes(c)), l = (mine.length ? mine : all).map(i => this.needCloud(i)); if (!l.length) throw new Error('Add an organization of Microsoft 365 first'); return runCloud((t, c, ids) => this.sets.make(t, c, ids), id, l, params, this.es, this.settings.rowLimit); }
+    return runReport(this.sets, id, this.many(conns), params, this.es, this.d.doc().reports, this.settings.rowLimit); }
   sheet(set: ResultSet, rows: Stored[], extra: [string, string][] = []): Sheet {
-    const T = this.T.bind(this), names = new Map(this.d.doc().conns.map(c => [c.id, c.name]));
+    const T = this.T.bind(this), names = new Map([...this.d.doc().conns, ...this.d.doc().tenants ?? []].map(c => [c.id, c.name])), who = (c: string) => this.cloud(c)?.who ?? this.dirs.get(c)?.who;
     const note = [set.error, set.note === 'LIMIT' ? T('Resultado incompleto: se alcanzó el límite de filas.', 'Incomplete result: the row limit was reached.') : set.note === 'CANCELLED' ? T('Resultado incompleto: se detuvo antes de terminar.', 'Incomplete result: it was stopped before finishing.') : set.note].filter(Boolean).join('\n');
     return { title: set.title, cols: set.cols, rows, connName: i => names.get(i) ?? i, lang: this.settings.lang, note: note || undefined, meta: [
       [T('Dominios', 'Domains'), set.conns.map(c => `${names.get(c) ?? c}${this.dirs.get(c)?.info.host ? ` (${this.dirs.get(c)!.info.host})` : ''}`).join(', ')], [T('Fecha', 'Date'), stamp(set.at)], [T('Filas', 'Rows'), String(rows.length)],
-      ...(set.filter ? [[T('Filtro', 'Filter'), set.filter] as [string, string]] : []), [T('Generado por', 'Generated by'), `${[...new Set(set.conns.map(c => this.dirs.get(c)?.who).filter(Boolean))].join(', ')} · OneRing Directory ${this.d.version}`], ...extra] };
+      ...(set.filter ? [[T('Filtro', 'Filter'), set.filter] as [string, string]] : []), [T('Generado por', 'Generated by'), `${[...new Set(set.conns.map(who).filter(Boolean))].join(', ')} · OneRing Directory ${this.d.version}`], ...extra] };
   }
   async render(s: Sheet, f: Format): Promise<Buffer> { return f === 'csv' ? toCsv(s) : f === 'json' ? toJson(s) : f === 'xlsx' ? toXlsx([s]) : f === 'html' ? toHtml(s) : this.d.pdf(toHtml(s, PDF_ROWS)); }
   async export(id: string, f: Format, v: View, picked?: number[]): Promise<{ name: string; data: Buffer }> { const set = this.sets.get(id); return { name: `${fileName(set.title)}_${day()}.${EXT[f]}`, data: await this.render(this.sheet(set, set.pick(v, picked)), f) }; }
@@ -249,9 +274,9 @@ export class Engine {
   /** Runs several reports and returns their files, with a manifest that lets anyone check they were not altered. */
   async pack(ids: string[], conns: string[], formats: Format[], params: Record<string, number>, title: string): Promise<{ files: [string, Buffer][]; errors: string[] }> {
     if (!ids.length || !formats.length) throw new Error('Choose at least one report and one format');
-    const files: [string, Buffer][] = [], sheets: Sheet[] = [], errors: string[] = [], index: unknown[] = [], todo = ids.map((id, i) => ({ id, i })), done: { sheet: Sheet; id: string }[] = [];
+    const files: [string, Buffer][] = [], sheets: Sheet[] = [], errors: string[] = [], index: unknown[] = [], todo = ids.map((id, i) => ({ id, i })), done: { sheet: Sheet; id: string }[] = [], used: string[] = [];
     await Promise.all(Array.from({ length: 3 }, async () => { for (let t = todo.shift(); t; t = todo.shift()) {
-      const set = this.start(t.id, conns, params); await set.done; if (set.error) errors.push(`${set.title}: ${set.error}`);
+      const set = this.start(t.id, conns, params); await set.done; used.push(...set.conns); if (set.error) errors.push(`${set.title}: ${set.error}`);
       done[t.i] = { id: t.id, sheet: this.sheet(set, set.pick({})) }; this.sets.drop(set.id);
     } }));
     for (const [i, { sheet, id }] of done.entries()) {
@@ -259,7 +284,7 @@ export class Engine {
       for (const f of formats) if (f !== 'xlsx') files.push([`${String(i + 1).padStart(2, '0')}_${fileName(sheet.title)}.${EXT[f]}`, await this.render(sheet, f)]);
     }
     if (formats.includes('xlsx')) files.push([`${fileName(title)}.xlsx`, toXlsx(sheets)]);
-    const manifest = { tool: 'OneRing Directory', version: this.d.version, title, generatedAt: new Date().toISOString(), directories: this.many(conns).map(d => ({ name: d.conn.name, server: d.info.host ?? null, base: d.base, account: d.who })), reports: index, errors, files: files.map(([name, b]) => ({ name, bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })) };
+    const manifest = { tool: 'OneRing Directory', version: this.d.version, title, generatedAt: new Date().toISOString(), directories: [...new Set(used)].map(c => this.plans.place(c)).map(d => ({ name: d.name, server: d.host ?? null, base: d.base ?? null, account: d.who })), reports: index, errors, files: files.map(([name, b]) => ({ name, bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') })) };
     files.push(['manifest.json', Buffer.from(JSON.stringify(manifest, null, 1))]);
     return { files, errors };
   }
@@ -286,7 +311,30 @@ export class Engine {
   lastHealth(): Health[] { return [...this.healths.values()]; }
   async home(conn: string): Promise<Overview> { const o = await overview(this.dir(conn)); this.overviews.set(conn, o); return o; }
   lastHome(): Overview[] { return [...this.overviews.values()]; }
-  reports(): ReturnType<Rpc['report:list']> { return reportList(this.d.doc().reports); }
+  reports(): ReturnType<Rpc['report:list']> { return [...reportList(this.d.doc().reports), ...(this.d.doc().tenants?.length ? cloudReports() : [])]; }
+
+  /* ---------- approvals ---------- */
+  /** What identifies a directory everywhere: its base, or the identifier of the organization. */
+  private keyOf(id: string): string { const b = this.plans.place(id).base; return (b ?? '').toLowerCase().replace(/\s*,\s*/g, ','); }
+  async askApproval(plan: string, reason: string): Promise<void> {
+    const { info, steps, call } = this.plans.asked(plan), places: Place[] = info.conns.map(id => { const p = this.plans.place(id); return { id, name: p.name, key: this.keyOf(id), who: p.who }; });
+    const id = await this.approvals.ask(info, steps, call, places, reason); await this.note('approval-request', id, info.title, places, reason.trim()); this.plans.drop(plan);
+  }
+  private async note(op: string, id: string, title: string, places: { name: string; who?: string }[], reason: string): Promise<void> { await this.audit.add([{ at: Date.now(), who: this.approvals.name, conn: places.map(p => p.name).join(', '), host: '', op, dn: title, diff: [], ok: true, reason, plan: id }]); }
+  /** Works a request out again here, with the directories of this vault. */
+  async review(id: string): Promise<PlanInfo> {
+    const { asked, view } = await this.approvals.open(id), map = new Map<string, string>(), doc = this.d.doc(), all = [...doc.conns, ...doc.tenants].map(c => c.id);
+    for (const p of asked.places) {
+      const known = () => all.find(i => p.key && this.keyOf(i) === p.key); let hit = known();
+      if (!hit) { const likely = doc.conns.filter(c => c.domain && p.key.endsWith(`dc=${c.domain.toLowerCase().split('.').join(',dc=')}`)).map(c => c.id); for (const i of new Set([...likely, ...all])) { await this.openAny(i).catch(() => null); hit = known(); if (hit) break; } }
+      if (!hit) throw new Error(`You do not have a connection to ${p.name}. Add it to review this request`); map.set(p.id, hit);
+    }
+    const plan = await this.plans.again(remap(asked.call, i => { const x = map.get(i); if (!x) throw new Error('This request was altered or used before, so it cannot be trusted'); return x; }));
+    return this.plans.approve(plan.id, { id, by: view.by, print: view.print, known: view.known, at: view.at, reason: view.reason, ready: view.ready });
+  }
+  private async claim(id: string, i: PlanInfo): Promise<void> { await this.approvals.claim(id, key => { const c = i.conns.find(x => this.keyOf(x) === key); return c ? this.plans.place(c).who : ''; }); await this.note('approval-accept', id, i.title, i.conns.map(c => this.plans.place(c)), i.approval?.reason ?? ''); }
+  async reject(id: string, comment: string): Promise<void> { const v = await this.approvals.reject(id, comment); await this.note('approval-reject', id, v.title, v.where.map(name => ({ name })), comment.trim()); }
+  async withdraw(id: string): Promise<void> { const v = await this.approvals.withdraw(id); await this.note('approval-withdraw', id, v.title, v.where.map(name => ({ name })), v.reason); }
 
   /* ---------- operations ---------- */
   refs(t: { refs: Ref[] } | { set: string; view: View; picked?: number[] }): Ref[] { return 'refs' in t ? t.refs : this.sets.get(t.set).pick(t.view, t.picked).filter(r => r.dn).map(({ conn, dn }) => ({ conn, dn })); }

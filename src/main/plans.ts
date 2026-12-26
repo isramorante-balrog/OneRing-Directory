@@ -1,9 +1,12 @@
 import { createHash, randomInt } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Action, Diff, NewKind, NewObject, ObjKind, PlanInfo, Ref, RunOpts, Settings, Step, StepState } from '../shared/types.ts';
+import type { Action, Diff, NewKind, NewObject, ObjKind, PlanCall, PlanInfo, Ref, RunOpts, Settings, Step, StepState } from '../shared/types.ts';
 import { uid } from '../shared/types.ts';
 import { delegationNames } from '../shared/catalog.ts';
+import { hasSecret } from './approvals.ts';
+import type { Cloud } from './cloud/graph.ts';
+import { buildCloud, createCloud, graphName, runCloudStep, type CloudWork, type Out } from './cloud/plans.ts';
 import type { Audit } from './audit.ts';
 import { deletedControl, sdControl, type Directory } from './directory.ts';
 import { OID, LdapError, type Control, type LdapClient, type Mod } from './ldap/client.ts';
@@ -15,9 +18,11 @@ import { aceParts, changeAces, delegationAces, denyChildren, GRANTS, hasAce, isP
 
 type V = string | Buffer;
 /** What will really be sent for each step. The shared Step is only what people see. */
-interface Work { ops: LdifOp[]; password?: string; mustChange?: boolean; tree?: boolean; sd?: Buffer; /** Entries added to or removed from the permission list as it is at that moment. */ aces?: { list: Buffer[]; add: boolean }; undoAces?: { list: Buffer[]; add: boolean }; undo?: LdifOp[]; undoSd?: Buffer; restore?: { to: string }; /** Folder that also needs its half of the deletion protection. */ parent?: string; controls?: Control[]; after?: LdifOp[] }
-interface Plan { info: PlanInfo; steps: Step[]; work: Work[]; stop?: boolean; pause?: boolean; wake?: () => void; opts?: RunOpts; /** Each step may depend on the one before. */ ordered: boolean }
-export interface PlanDeps { dir(id: string): Directory; audit: Audit; folder: string; changed(i: PlanInfo): void; settings(): Settings; es(): boolean }
+interface Work { ops: LdifOp[]; password?: string; mustChange?: boolean; tree?: boolean; sd?: Buffer; /** Entries added to or removed from the permission list as it is at that moment. */ aces?: { list: Buffer[]; add: boolean }; undoAces?: { list: Buffer[]; add: boolean }; undo?: LdifOp[]; undoSd?: Buffer; restore?: { to: string }; /** Folder that also needs its half of the deletion protection. */ parent?: string; controls?: Control[]; after?: LdifOp[]; cloud?: CloudWork }
+interface Plan { info: PlanInfo; steps: Step[]; work: Work[]; stop?: boolean; pause?: boolean; wake?: () => void; opts?: RunOpts; /** Each step may depend on the one before. */ ordered: boolean; /** What was asked, to send it to someone else. */ call?: PlanCall; /** Undoing what was done here never waits for approval. */ free?: boolean; starting?: boolean }
+/** Where the changes go: a directory or an organization of Microsoft 365. */
+export interface Place { name: string; env: string; readOnly: boolean; approve: boolean; who: string; host?: string; base?: string }
+export interface PlanDeps { dir(id: string): Directory; cloud(id: string): Cloud | null; canAsk(): boolean; claim(id: string, i: PlanInfo): Promise<void>; finish(id: string, i: PlanInfo): Promise<void>; audit: Audit; folder: string; changed(i: PlanInfo): void; settings(): Settings; es(): boolean }
 
 const NO_GUID = '00000000-0000-0000-0000-000000000000';
 const HIDDEN = /^(unicodepwd|userpassword|sambantpassword|sambalmpassword)$/i;
@@ -37,6 +42,16 @@ export class Plans {
   private all = new Map<string, Plan>();
   constructor(private d: PlanDeps) {}
   private T(a: string, b: string): string { return this.d.es() ? a : b; }
+  place(id: string): Place {
+    const c = this.d.cloud(id); if (c) return { name: c.t.name, env: c.t.env, readOnly: c.t.readOnly, approve: !!c.t.approve, who: c.who, host: c.info.host, base: c.info.base };
+    const d = this.d.dir(id); return { name: d.conn.name, env: d.conn.env, readOnly: d.conn.readOnly, approve: !!d.conn.approve, who: d.who, host: d.info.host, base: d.info.base };
+  }
+  private writable(id: string): void { if (this.place(id).readOnly) throw new Error('This connection is read-only'); }
+  private outOf(p: Plan): Out { p.info.cloud = true; return { put: (s, cloud) => this.put(p, s, { ops: [], cloud }), T: (a, b) => this.T(a, b), passwords: () => { p.info.hasPasswords = true; }, length: this.d.settings().passwordLength }; }
+  /** Works out again what someone else asked for, with the values of this moment. */
+  async again(c: PlanCall): Promise<PlanInfo> { return c.kind === 'action' ? this.action(c.a, c.refs) : c.kind === 'create' ? this.create(c.list, c.title) : c.kind === 'edit' ? this.edit(c.ref, c.changes) : c.kind === 'csv' ? this.csv(c.conn, c.ou, c.of, c.rows, c.o) : this.ldif(c.conn, c.text); }
+  approve(id: string, a: NonNullable<PlanInfo['approval']>): PlanInfo { const p = this.get(id); p.info.approval = a; p.info.reason = a.reason; return this.ready(p); }
+  asked(id: string): { info: PlanInfo; steps: Step[]; call: PlanCall } { const p = this.get(id); if (p.info.startedAt || p.info.approval || !p.call) throw new Error('This operation cannot be sent for approval'); return { info: p.info, steps: p.steps, call: p.call }; }
   get(id: string): Plan { const p = this.all.get(id); if (!p) throw new Error('This operation is no longer in memory. Its manifest is still on disk.'); return p; }
   list(): PlanInfo[] { return [...this.all.values()].map(p => p.info).sort((a, b) => b.createdAt - a.createdAt); }
   info(id: string): PlanInfo | null { return this.all.get(id)?.info ?? null; }
@@ -53,7 +68,7 @@ export class Plans {
   private count(p: Plan): PlanInfo {
     const n = { ready: 0, skip: 0, done: 0, error: 0, undone: 0 }; for (const s of p.steps) n[s.state]++;
     const conns = [...new Set(p.steps.map(s => s.conn))];
-    Object.assign(p.info, n, { total: p.steps.length, conns, prod: conns.some(c => this.d.dir(c).conn.env === 'prod'), canUndo: p.steps.some(s => s.state === 'done' && s.canUndo) });
+    Object.assign(p.info, n, { total: p.steps.length, conns, prod: conns.some(c => this.place(c).env === 'prod'), locked: !p.free && !p.info.approval && conns.some(c => this.place(c).approve), canAsk: !!p.call && !p.info.startedAt && !p.info.approval && this.d.canAsk() && !hasSecret(p.call), canUndo: p.steps.some(s => s.state === 'done' && s.canUndo) });
     return p.info;
   }
   private put(p: Plan, s: Omit<Step, 'i' | 'state' | 'canUndo'> & { state?: StepState }, w: Work): void { p.steps.push({ canUndo: false, state: 'ready', ...s, i: p.steps.length }); p.work.push(w); }
@@ -77,12 +92,13 @@ export class Plans {
   }
 
   async action(a: Action, refs: Ref[]): Promise<PlanInfo> {
-    const T = this.T.bind(this), titles: Record<Action['do'], string> = { enable: T('Habilitar', 'Enable'), disable: T('Deshabilitar', 'Disable'), unlock: T('Desbloquear', 'Unlock'), delete: T('Borrar', 'Delete'), restore: T('Restaurar', 'Restore'), move: T('Mover', 'Move'), rename: T('Renombrar', 'Rename'), password: T('Restablecer contraseña', 'Reset password'), mustChange: T('Pedir cambio de contraseña', 'Require password change'), neverExpires: T('Vencimiento de contraseña', 'Password expiry'), expire: T('Vencimiento de cuenta', 'Account expiry'), join: T('Agregar a grupos', 'Add to groups'), leave: T('Quitar de grupos', 'Remove from groups'), leaveAll: T('Quitar de todos los grupos', 'Remove from every group'), protect: T('Protección contra borrado', 'Deletion protection'), set: T('Cambiar atributos', 'Change attributes'), offboard: T('Dar de baja', 'Offboard'), delegate: a.do === 'delegate' && !a.on ? T('Quitar delegación', 'Remove delegation') : T('Delegar control', 'Delegate control') };
+    const T = this.T.bind(this), titles: Record<Action['do'], string> = { enable: T('Habilitar', 'Enable'), disable: T('Deshabilitar', 'Disable'), unlock: T('Desbloquear', 'Unlock'), delete: T('Borrar', 'Delete'), restore: T('Restaurar', 'Restore'), move: T('Mover', 'Move'), rename: T('Renombrar', 'Rename'), password: T('Restablecer contraseña', 'Reset password'), mustChange: T('Pedir cambio de contraseña', 'Require password change'), neverExpires: T('Vencimiento de contraseña', 'Password expiry'), expire: T('Vencimiento de cuenta', 'Account expiry'), join: T('Agregar a grupos', 'Add to groups'), leave: T('Quitar de grupos', 'Remove from groups'), leaveAll: T('Quitar de todos los grupos', 'Remove from every group'), protect: T('Protección contra borrado', 'Deletion protection'), set: T('Cambiar atributos', 'Change attributes'), offboard: T('Dar de baja', 'Offboard'), revoke: T('Cerrar sesiones', 'Sign out everywhere'), license: T('Cambiar licencias', 'Change licenses'), delegate: a.do === 'delegate' && !a.on ? T('Quitar delegación', 'Remove delegation') : T('Delegar control', 'Delegate control') };
     const p = this.make(titles[a.do], a.do, ['delete', 'offboard', 'leaveAll'].includes(a.do) || refs.length >= 100);
     try {
       const by = new Map<string, string[]>(), seen = new Set<string>();
       for (const r of refs) { const k = `${r.conn}|${lower(r.dn)}`; if (seen.has(k)) continue; seen.add(k); const l = by.get(r.conn); if (l) l.push(r.dn); else by.set(r.conn, [r.dn]); }
-      for (const [c, dns] of by) await this.build(p, a, this.d.dir(c), dns);
+      p.call = { kind: 'action', a, refs };
+      for (const [c, dns] of by) { const cl = this.d.cloud(c); if (cl) { this.writable(c); await buildCloud(a, cl, dns, this.outOf(p)); } else await this.build(p, a, this.d.dir(c), dns); }
       return this.ready(p);
     } catch (e) { this.all.delete(p.info.id); throw e; }
   }
@@ -90,6 +106,7 @@ export class Plans {
     if (dir.conn.readOnly) throw new Error('This connection is read-only');
     await dir.open();
     const T = this.T.bind(this), ad = dir.isAd, conn = dir.conn.id;
+    if (a.do === 'revoke' || a.do === 'license') throw new Error('This action only exists in Microsoft 365');
     if (a.do === 'delegate') { await this.delegation(p, dir, dns, a); return; }
     if (a.do === 'join' || a.do === 'leave') { await this.membership(p, dir, dns, a.groups, a.do === 'join'); return; }
     const attrs = new Set(RAW);
@@ -197,9 +214,10 @@ export class Plans {
   }
 
   async edit(ref: Ref, changes: { attr: string; values: string[]; binary?: boolean }[]): Promise<PlanInfo> {
+    if (this.d.cloud(ref.conn)) return this.action({ do: 'set', changes: changes.map(c => ({ attr: c.attr, mode: c.values.length ? 'replace' : 'clear', values: c.values })) }, [ref]);
     const dir = this.d.dir(ref.conn); if (dir.conn.readOnly) throw new Error('This connection is read-only');
     const o = await dir.read(ref.dn, [...new Set([...RAW, ...changes.map(c => c.attr)])]); if (!o) throw new Error('This object no longer exists');
-    const p = this.make(`${this.T('Editar', 'Edit')} ${label(o)}`, 'edit', false);
+    const p = this.make(`${this.T('Editar', 'Edit')} ${label(o)}`, 'edit', false); p.call = { kind: 'edit', ref, changes };
     this.step(p, dir, o, changes.map(c => [c.attr, c.values.map(v => c.binary ? Buffer.from(v, 'base64') : v).filter(v => v.length)] as [string, V[]]));
     return this.ready(p);
   }
@@ -207,10 +225,12 @@ export class Plans {
   /* ---------- creating ---------- */
   async create(list: NewObject[], title?: string): Promise<PlanInfo> {
     const T = this.T.bind(this), p = this.make(title ?? (list.length === 1 ? T('Crear objeto', 'Create object') : T(`Crear ${list.length} objetos`, `Create ${list.length} objects`)), 'create', false);
+    p.call = { kind: 'create', list, title };
     try {
       const ouOk = new Map<string, boolean>();
       for (const c of new Set(list.map(n => n.conn))) {
-        const dir = this.d.dir(c); if (dir.conn.readOnly) throw new Error('This connection is read-only'); await dir.open();
+        this.writable(c); const cl = this.d.cloud(c); if (cl) { await createCloud(list.filter(n => n.conn === c), cl, this.outOf(p)); continue; }
+        const dir = this.d.dir(c); await dir.open();
         const mine = list.filter(n => n.conn === c).map(n => ({ ...n, attrs: { ...n.attrs } }));
         for (const ou of new Set(mine.map(n => n.ou))) ouOk.set(`${c}\n${ou}`, !!await dir.read(ou, ['objectClass']));
         const taken = await this.settleNames(dir, mine, ou => !!ouOk.get(`${c}\n${ou}`));
@@ -294,6 +314,7 @@ export class Plans {
     const T = this.T.bind(this), head = (rows[0] ?? []).map(h => ALIAS[lower(h.trim()).normalize('NFD').replace(/[\u0300-\u036f]/g, '')] ?? h.trim()), body = rows.slice(1);
     if (!head.length || !body.length) throw new Error('The CSV file needs a header row and at least one more row');
     const dup = head.find((h, i) => h && head.findIndex(x => lower(x) === lower(h)) !== i); if (dup) throw new Error(`The CSV file repeats the column "${dup}"`);
+    if (this.d.cloud(conn)) return this.cloudCsv(conn, kind, head, body, o);
     const s = this.d.settings(), dir = this.d.dir(conn); await dir.open();
     if (kind !== 'update') {
       const list = body.map((r): NewObject => {
@@ -310,7 +331,7 @@ export class Plans {
       return this.create(list, T(`Crear desde CSV (${body.length})`, `Create from CSV (${body.length})`));
     }
     const keyAt = head.findIndex(h => ['distinguishedname', 'dn', 'samaccountname', 'userprincipalname', 'employeeid', 'mail', 'uid'].includes(lower(h))); if (keyAt < 0) throw new Error('The CSV file needs a column that identifies each object: sAMAccountName, userPrincipalName, mail, employeeID or distinguishedName');
-    const key = head[keyAt]!, isDn = ['dn', 'distinguishedname'].includes(lower(key)), cols = head.map((h, i) => [h, i] as const).filter(([h, i]) => h && i !== keyAt && !HIDDEN.test(h) && lower(h) !== 'password'), p = this.make(T(`Actualizar desde CSV (${body.length})`, `Update from CSV (${body.length})`), 'csv', body.length >= 100);
+    const key = head[keyAt]!, isDn = ['dn', 'distinguishedname'].includes(lower(key)), cols = head.map((h, i) => [h, i] as const).filter(([h, i]) => h && i !== keyAt && !HIDDEN.test(h) && lower(h) !== 'password'), p = this.make(T(`Actualizar desde CSV (${body.length})`, `Update from CSV (${body.length})`), 'csv', body.length >= 100); p.call = { kind: 'csv', conn, ou, of: kind, rows, o };
     try {
       if (dir.conn.readOnly) throw new Error('This connection is read-only');
       const found = new Map<string, Obj[]>(), need = [...new Set([...RAW, key, ...cols.map(c => c[0])])].filter(a => !['dn', 'distinguishedname'].includes(lower(a)));
@@ -329,9 +350,33 @@ export class Plans {
     } catch (e) { this.all.delete(p.info.id); throw e; }
   }
 
+  private async cloudCsv(conn: string, kind: NewKind | 'update', head: string[], body: string[][], o: { mustChange: boolean; enabled: boolean; groups: string[] }): Promise<PlanInfo> {
+    const T = this.T.bind(this), cl = this.d.cloud(conn)!; this.writable(conn); await cl.open(); const cell = (r: string[], i: number) => (r[i] ?? '').trim();
+    if (kind !== 'update') return this.create(body.map((r): NewObject => {
+      const a: Record<string, string> = {}; let password: string | undefined; head.forEach((h, i) => { if (!h || !cell(r, i)) return; if (lower(h) === 'password') password = r[i]!; else a[h] = cell(r, i); });
+      return { kind, conn, ou: '', attrs: a, password, mustChange: o.mustChange, enabled: o.enabled, groups: o.groups };
+    }), T(`Crear desde CSV (${body.length})`, `Create from CSV (${body.length})`));
+    const at = head.findIndex(h => ['id', 'userprincipalname', 'mail'].includes(lower(h))); if (at < 0) throw new Error('The CSV file needs a column that identifies each person: userPrincipalName or id');
+    // People are looked up first; those not found stay in the plan as errors.
+    const found = await cl.batch(body.map(r => `/users/${encodeURIComponent(cell(r, at) || '-')}?$select=id`)), p = this.make(T(`Actualizar desde CSV (${body.length})`, `Update from CSV (${body.length})`), 'csv', body.length >= 100); p.call = { kind: 'csv', conn, ou: '', of: kind, rows: [head, ...body], o };
+    try {
+      const out = this.outOf(p), groups = new Map<string, { changes: { attr: string; mode: 'replace' | 'clear'; values: string[] }[]; dns: string[] }>(), seen = new Set<string>();
+      body.forEach((r, i) => {
+        const v = cell(r, at), id = found[i]?.['id'] as string | undefined, bad = (error: string) => out.put({ conn, dn: v || `#${i + 2}`, name: v || `#${i + 2}`, kind: 'user', op: 'modify', diff: [], state: 'error', error }, { run: [] });
+        if (!id) { bad(T(`Fila ${i + 2}: no se encontró`, `Row ${i + 2}: not found`)); return; } if (seen.has(id)) { bad(T(`Fila ${i + 2}: está repetida`, `Row ${i + 2}: is repeated`)); return; } seen.add(id);
+        const changes = head.map((h, k) => [graphName(h), cell(r, k), k] as const).filter(([h, x, k]) => h && x && k !== at).map(([attr, x]) => /^<(clear|vaciar)>$/i.test(x) ? { attr, mode: 'clear' as const, values: [] } : { attr, mode: 'replace' as const, values: [x] });
+        const key = JSON.stringify(changes), g = groups.get(key); if (g) g.dns.push(`users/${id}`); else groups.set(key, { changes, dns: [`users/${id}`] });
+      });
+      // One read for all of them, and each row with its own changes.
+      const each = [...groups.values()]; for (let i = 0; i < each.length; i += 8) await Promise.all(each.slice(i, i + 8).map(g => buildCloud({ do: 'set', changes: g.changes }, cl, g.dns, out)));
+      return this.ready(p);
+    } catch (e) { this.all.delete(p.info.id); throw e; }
+  }
+
   async ldif(conn: string, text: string): Promise<PlanInfo> {
+    if (this.d.cloud(conn)) throw new Error('Microsoft 365 does not use LDIF');
     const ops = parseLdif(text), dir = this.d.dir(conn); if (!ops.length) throw new Error('The LDIF text has no changes'); if (dir.conn.readOnly) throw new Error('This connection is read-only'); await dir.open();
-    const p = this.make(this.T(`Aplicar LDIF (${ops.length})`, `Apply LDIF (${ops.length})`), 'ldif', ops.length >= 100 || ops.some(o => o.op === 'delete'));
+    const p = this.make(this.T(`Aplicar LDIF (${ops.length})`, `Apply LDIF (${ops.length})`), 'ldif', ops.length >= 100 || ops.some(o => o.op === 'delete')); p.call = { kind: 'ldif', conn, text };
     const show = (a: string, v: V[]) => v.map(x => HIDDEN.test(a) ? '••••' : pretty(a, buf(x)));
     for (const o of ops) {
       const base = { conn, dn: o.dn, name: nameOf(o.dn), kind: 'other' as ObjKind };
@@ -349,9 +394,10 @@ export class Plans {
 
   /** The opposite of what was done, as a new plan that can also be reviewed first. */
   async undo(id: string): Promise<PlanInfo> {
-    const src = this.get(id), p = this.make(`${this.T('Deshacer', 'Undo')}: ${src.info.title}`, 'undo', true); p.ordered = src.ordered || ['create', 'delete', 'undo'].includes(src.info.action);
+    const src = this.get(id), p = this.make(`${this.T('Deshacer', 'Undo')}: ${src.info.title}`, 'undo', true); p.ordered = src.ordered || ['create', 'delete', 'undo'].includes(src.info.action); p.free = true; p.info.cloud = src.info.cloud;
     for (let i = src.steps.length - 1; i >= 0; i--) {
       const s = src.steps[i]!, w = src.work[i]!; if (s.state !== 'done' || !s.canUndo) continue;
+      if (w.cloud) { const back = w.cloud.undo ?? [], del = back[0]?.method === 'DELETE' && /^\/(users|groups)\/[^/]+$/.test(back[0].path); this.put(p, { conn: s.conn, dn: s.dn, name: s.name, kind: s.kind, op: del ? 'delete' : 'modify', diff: s.diff.map(d => ({ attr: d.attr, before: d.after, after: d.before })) }, { ops: [], cloud: { run: back, undo: w.cloud.creates ? [{ method: 'POST', path: `/directory/deletedItems/${s.dn.split('/')[1]}/restore`, body: {} }] : w.cloud.run } }); this.links.set(p.steps.at(-1)!, { plan: src, i }); continue; }
       const u = w.undo ?? [], last = u.at(-1), dn = last ? last.dn : s.dn;
       this.put(p, { conn: s.conn, dn: w.undoSd || w.undoAces ? s.dn : dn, name: s.name, kind: s.kind, op: last?.op === 'delete' ? 'delete' : last?.op === 'rename' ? 'move' : 'modify', diff: s.diff.map(d => ({ attr: d.attr, before: d.after, after: d.before })) }, { ops: u, sd: w.undoSd, aces: w.undoAces, undoAces: w.aces, after: undefined });
       this.links.set(p.steps.at(-1)!, { plan: src, i });
@@ -361,7 +407,7 @@ export class Plans {
   }
   private links = new WeakMap<Step, { plan: Plan; i: number }>();
 
-  retry(id: string): PlanInfo { const p = this.get(id); if (['running', 'paused'].includes(p.info.state)) throw new Error('The operation is still running'); p.steps.forEach((s, i) => { const w = p.work[i]!; if (s.state === 'error' && (w.ops.length || w.password || w.sd || w.aces || w.restore)) { s.state = 'ready'; s.error = undefined; } }); return this.ready(p); }
+  retry(id: string): PlanInfo { const p = this.get(id); if (['running', 'paused'].includes(p.info.state)) throw new Error('The operation is still running'); p.steps.forEach((s, i) => { const w = p.work[i]!; if (s.state === 'error' && (w.ops.length || w.password || w.sd || w.aces || w.restore || w.cloud?.run.length)) { s.state = 'ready'; s.error = undefined; } }); return this.ready(p); }
   steps(id: string, from: number, n: number, only?: StepState): { steps: Step[]; count: number } { const l = this.get(id).steps, f = only ? l.filter(s => s.state === only) : l; return { steps: f.slice(from, from + n), count: f.length }; }
   pause(id: string, on: boolean): void { const p = this.get(id); if (!['running', 'paused'].includes(p.info.state)) return; p.pause = on; p.info.state = on ? 'paused' : 'running'; if (!on) p.wake?.(); this.d.changed(p.info); }
   cancel(id: string): void { const p = this.get(id); p.stop = true; p.wake?.(); }
@@ -371,8 +417,10 @@ export class Plans {
   private async go(id: string, o: RunOpts): Promise<void> {
     const p = this.get(id); if (p.info.state !== 'ready' && p.info.state !== 'cancelled') throw new Error('The operation is not ready to run');
     if (this.d.settings().requireReason && !o.reason.trim()) throw new Error('Write the reason or ticket for this change');
+    if (this.count(p).locked) throw new Error('This directory only accepts changes approved by another person');
+    if (p.info.approval) { if (p.starting) throw new Error('The operation is still running'); p.starting = true; try { await this.d.claim(p.info.approval.id, p.info); } finally { p.starting = false; } }
     const batch = clamp(o.batch, 1, 10000), par = clamp(o.parallel, 1, 32), delay = clamp(o.delay, 0, 3600);
-    p.stop = false; p.pause = false; p.info.state = 'running'; p.info.startedAt = Date.now(); p.info.endedAt = undefined; p.info.reason = o.reason.trim() || undefined; p.info.note = undefined; p.info.manifest = undefined; p.opts = o; this.d.changed(p.info);
+    p.stop = false; p.pause = false; p.info.state = 'running'; p.info.startedAt = Date.now(); p.info.endedAt = undefined; p.info.reason = [p.info.approval ? this.T(`Pedido por ${p.info.approval.by}: ${p.info.approval.reason}`, `Requested by ${p.info.approval.by}: ${p.info.approval.reason}`) : '', o.reason.trim() === p.info.approval?.reason ? '' : o.reason.trim()].filter(Boolean).join(' | ') || undefined; p.info.note = undefined; p.info.manifest = undefined; p.opts = o; this.d.changed(p.info);
     let fails = 0, told = 0;
     const tell = () => { if (Date.now() - told > 200) { told = Date.now(); this.d.changed(this.count(p)); } };
     const todo = p.steps.filter(s => s.state === 'ready').map(s => s.i), slices: number[][] = [];
@@ -388,11 +436,11 @@ export class Plans {
           while (k < slice.length && !p.stop) {
             while (p.pause && !p.stop) await new Promise<void>(ok => { p.wake = ok; });
             if (p.stop) return;
-            const s = p.steps[slice[k++]!]!, w = p.work[s.i]!, dir = this.d.dir(s.conn), t = Date.now();
-            try { await this.exec(dir, s, w); s.state = 'done'; s.error = undefined; s.canUndo = !!w.undo?.length || !!w.undoSd || !!w.undoAces; fails = 0; const l = this.links.get(s); if (l) { const f = l.plan.steps[l.i]!; f.state = 'undone'; f.canUndo = false; this.d.changed(this.count(l.plan)); } }
+            const s = p.steps[slice[k++]!]!, w = p.work[s.i]!, pl = this.place(s.conn), t = Date.now();
+            try { if (w.cloud) { const id = await runCloudStep(this.d.cloud(s.conn)!, w.cloud); if (id) s.dn = `${w.cloud.creates}/${id}`; } else await this.exec(this.d.dir(s.conn), s, w); s.state = 'done'; s.error = undefined; s.canUndo = !!w.undo?.length || !!w.undoSd || !!w.undoAces || !!w.cloud?.undo?.length; fails = 0; const l = this.links.get(s); if (l) { const f = l.plan.steps[l.i]!; f.state = 'undone'; f.canUndo = false; this.d.changed(this.count(l.plan)); } }
             catch (e) { s.state = 'error'; s.error = e instanceof Error ? e.message : String(e); if (o.stopAfter && ++fails >= o.stopAfter) { p.stop = true; p.info.note = this.T(`Se detuvo tras ${fails} errores seguidos`, `Stopped after ${fails} errors in a row`); } }
             s.ms = Date.now() - t;
-            rows.push({ at: Date.now(), who: dir.who, conn: dir.conn.name, host: dir.info.host ?? '', op: s.op, dn: s.dn, diff: s.diff, ok: s.state === 'done', error: s.error, reason: p.info.reason, plan: p.info.id });
+            rows.push({ at: Date.now(), who: pl.who, conn: pl.name, host: pl.host ?? '', op: s.op, dn: w.cloud ? `${s.name} (${s.dn})` : s.dn, diff: s.diff, ok: s.state === 'done', error: s.error, reason: p.info.reason, plan: p.info.id });
             tell();
           }
         };
@@ -402,6 +450,7 @@ export class Plans {
       p.info.endedAt = Date.now(); this.count(p);
       p.info.state = p.info.ready ? 'cancelled' : 'done';
       p.info.manifest = await this.manifest(p).catch(e => { p.info.note = `${p.info.note ? p.info.note + '. ' : ''}${this.T('No se pudo guardar el manifiesto', 'The manifest could not be saved')}: ${String(e)}`; return undefined; });
+      if (p.info.approval) await this.d.finish(p.info.approval.id, p.info).catch(e => { p.info.note = `${p.info.note ? p.info.note + '. ' : ''}${this.T('No se pudo avisar el resultado a quien lo pidió', 'The result could not be sent to who asked for it')}: ${String(e)}`; });
       this.d.changed(p.info);
     }
   }
@@ -436,15 +485,22 @@ export class Plans {
     await fs.mkdir(this.d.folder, { recursive: true }); await fs.writeFile(f, body, { mode: 0o600 }); return f;
   }
   manifestText(p: Plan): string {
-    const i = p.info, dirs = i.conns.map(c => this.d.dir(c));
-    const m = { tool: 'OneRing Directory', stage: i.action, title: i.title, id: i.id, dryRun: !i.startedAt, state: i.state, reason: i.reason ?? null, directories: dirs.map(d => ({ name: d.conn.name, server: d.info.host ?? null, base: d.base, account: d.who })), createdAt: new Date(i.createdAt).toISOString(), startedAt: i.startedAt ? new Date(i.startedAt).toISOString() : null, endedAt: i.endedAt ? new Date(i.endedAt).toISOString() : null, options: p.opts ? { batchSize: p.opts.batch, delaySeconds: p.opts.delay, parallel: p.opts.parallel, stopAfterErrors: p.opts.stopAfter } : null, totals: { total: i.total, done: i.done, error: i.error, skipped: i.skip, pending: i.ready, undone: i.undone }, steps: p.steps.map(s => ({ n: s.i + 1, op: s.op, dn: s.dn, state: s.state, ms: s.ms, note: s.note, error: s.error, changes: s.diff })) };
+    const i = p.info, dirs = i.conns.map(c => this.place(c));
+    const m = { tool: 'OneRing Directory', stage: i.action, title: i.title, id: i.id, dryRun: !i.startedAt, state: i.state, reason: i.reason ?? null, directories: dirs.map(d => ({ name: d.name, server: d.host ?? null, base: d.base ?? null, account: d.who })), approval: i.approval ? { request: i.approval.id, requestedBy: i.approval.by, key: i.approval.print } : null, createdAt: new Date(i.createdAt).toISOString(), startedAt: i.startedAt ? new Date(i.startedAt).toISOString() : null, endedAt: i.endedAt ? new Date(i.endedAt).toISOString() : null, options: p.opts ? { batchSize: p.opts.batch, delaySeconds: p.opts.delay, parallel: p.opts.parallel, stopAfterErrors: p.opts.stopAfter } : null, totals: { total: i.total, done: i.done, error: i.error, skipped: i.skip, pending: i.ready, undone: i.undone }, steps: p.steps.map(s => ({ n: s.i + 1, op: s.op, dn: s.dn, state: s.state, ms: s.ms, note: s.note, error: s.error, changes: s.diff })) };
     const text = JSON.stringify(m, null, 1);
     return JSON.stringify({ sha256: createHash('sha256').update(text).digest('hex'), manifest: m }, null, 1);
   }
-  passwords(id: string): string[][] { const p = this.get(id); return p.steps.flatMap((s, i) => { const w = p.work[i]!, a = w.ops[0]?.op === 'add' ? w.ops[0].attrs : null; return w.password && s.state === 'done' ? [[s.name, String(a?.['sAMAccountName']?.[0] ?? ''), String(a?.['userPrincipalName']?.[0] ?? ''), w.password, s.dn]] : []; }); }
+  passwords(id: string): string[][] { const p = this.get(id); return p.steps.flatMap((s, i) => { const w = p.work[i]!; if (w.cloud) return w.cloud.password && s.state === 'done' ? [[s.name, '', w.cloud.login ?? '', w.cloud.password, s.dn]] : []; const a = w.ops[0]?.op === 'add' ? w.ops[0].attrs : null; return w.password && s.state === 'done' ? [[s.name, String(a?.['sAMAccountName']?.[0] ?? ''), String(a?.['userPrincipalName']?.[0] ?? ''), w.password, s.dn]] : []; }); }
   asLdif(id: string): string { const p = this.get(id), clean = (o: LdifOp): LdifOp[] => o.op === 'modify' ? [{ ...o, mods: o.mods.filter(m => !HIDDEN.test(m.attr)) }] : [o]; return writeLdif(p.work.flatMap((w, i) => p.steps[i]!.state === 'skip' ? [] : [...w.ops, ...w.after ?? []].flatMap(clean))); }
+  /** The same requests with the Microsoft Graph module. Passwords are never written. */
+  private asGraph(p: Plan): string {
+    const q = (v: string) => `'${v.replace(/['\u2018\u2019]/g, m => m + m)}'`, out = ['#Requires -Modules Microsoft.Graph.Authentication', `# ${p.info.title.replace(/[\r\n]/g, ' ')}`, '# Without -Execute it only shows what would be sent. Sign in first with Connect-MgGraph.', 'param([switch]$Execute)', "function Send($Method, $Path, $Body) { if ($Execute) { $a = @{ Method = $Method; Uri = \"https://graph.microsoft.com/v1.0$Path\" }; if ($Body) { $a.Body = $Body; $a.ContentType = 'application/json' }; Invoke-MgGraphRequest @a } else { \"$Method $Path $Body\" } }", ''];
+    p.steps.forEach((s, i) => { if (s.state === 'skip') return; for (const r of p.work[i]!.cloud?.run ?? []) out.push(r.secret ? `# ${s.name.replace(/[\r\n]/g, ' ')}: ${r.method} ${r.path} (password)` : `Send ${r.method} ${q(r.path)}${r.body ? ` ${q(JSON.stringify(r.body))}` : ''}`); });
+    return out.join('\r\n') + '\r\n';
+  }
   /** The same changes as PowerShell with the ActiveDirectory module, to review or to run elsewhere. */
   asPwsh(id: string): string {
+    if (this.get(id).info.cloud) return this.asGraph(this.get(id));
     const p = this.get(id), q = (v: string) => `'${v.replace(/['\u2018\u2019]/g, m => m + m)}'`, val = (a: string, v: V) => typeof v === 'string' ? q(v) : binaryAttr(a, [v]) ? `([Convert]::FromBase64String('${v.toString('base64')}'))` : q(v.toString('utf8')), out = ['#Requires -Modules ActiveDirectory', `# ${p.info.title}`, '# -WhatIf only shows what would happen. Remove it to apply the changes.', "$WhatIfPreference = $true", ''];
     const list = (a: string, v: V[]) => v.map(x => val(a, x)).join(',');
     p.work.forEach((w, i) => {

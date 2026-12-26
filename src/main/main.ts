@@ -1,9 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net as enet, powerMonitor, protocol, safeStorage, session, shell, Tray, type WebContents } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net as enet, Notification, powerMonitor, protocol, safeStorage, session, shell, Tray, type WebContents } from 'electron';
 import { promises as fs, unwatchFile, watchFile } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { uid, type Doc, type PromptReq, type PromptRes, type Rpc, type Schedule, type VaultStatus } from '../shared/types.ts';
+import type { CloudHost } from './cloud/graph.ts';
 import { emit, errText, type Peer } from './context.ts';
 import { discover, useSystemCertificates } from './directory.ts';
 import { Engine } from './engine.ts';
@@ -32,7 +33,7 @@ const windows = new Set<BrowserWindow>();
 const peers = (): Peer[] => [...[...windows].filter(w => !w.isDestroyed()).map(w => w.webContents), ...web.peers];
 const need = (): Doc => { if (!vault.doc) throw new Error('The vault is locked'); return vault.doc; };
 /** What the interface gets: everything except the passwords. */
-const redact = (d: Doc): Doc => ({ ...d, conns: d.conns.map(({ password, ...c }) => ({ ...c, hasPassword: !!password })) });
+const redact = (d: Doc): Doc => ({ ...d, identity: d.identity && { pub: d.identity.pub }, tenants: d.tenants.map(({ secret, refresh, ...t }) => ({ ...t, hasSecret: !!secret, signedIn: !!refresh })), conns: d.conns.map(({ password, ...c }) => ({ ...c, hasPassword: !!password })) });
 async function commit(): Promise<Doc> {
   await vault.save();
   const d = redact(need());
@@ -50,8 +51,23 @@ const engine = new Engine({
   }),
   trust: async (host, fingerprint) => { need().trusted[host] = { fingerprint, addedAt: Date.now() }; await commit(); },
   tell: (ch, ...a) => { for (const p of peers()) emit(p, ch, ...a); },
-  pdf,
+  pdf, fetch: graphFetch, browse: u => shell.openExternal(u), commit, userName: () => os.userInfo().username,
+  news: a => {
+    const es = need().settings.lang === 'es', n = new Notification({ title: 'OneRing Directory', body: a.state === 'pending' ? es ? `${a.by} pide tu aprobación: ${a.title}` : `${a.by} asks for your approval: ${a.title}` : a.state === 'rejected' ? es ? `Rechazaron tu solicitud: ${a.title}` : `Your request was rejected: ${a.title}` : es ? `Se aplicó tu solicitud: ${a.title}` : `Your request was applied: ${a.title}` });
+    n.on('click', () => void showWindow()); n.show();
+  },
 });
+/** Uses the proxy and the certificates of the system, like the browser does. */
+async function graphFetch(url: string, init: Parameters<CloudHost['fetch']>[1]): Promise<Response> {
+  if (init.redirect !== 'manual') return enet.fetch(url, { method: init.method, headers: init.headers, body: init.body, signal: init.signal, credentials: 'omit', cache: 'no-store' });
+  // The address of a redirection is only visible with this other way of asking.
+  return new Promise((ok, no) => {
+    const q = enet.request({ url, method: init.method, redirect: 'manual', credentials: 'omit' }); for (const [k, v] of Object.entries(init.headers)) q.setHeader(k, v);
+    q.on('redirect', (_s, _m, to) => { ok(new Response(null, { status: 302, headers: { location: to } })); q.abort(); }); q.on('error', no); init.signal?.addEventListener('abort', () => { q.abort(); no(new Error('CANCELLED')); }, { once: true });
+    q.on('response', r => { const b: Buffer[] = []; r.on('data', d => b.push(d)); r.on('error', no); r.on('end', () => ok(new Response([204, 304].includes(r.statusCode) ? null : Buffer.concat(b), { status: r.statusCode, statusText: r.statusMessage, headers: Object.entries(r.headers).map(([k, v]): [string, string] => [k, [v].flat().join(', ')]) }))); });
+    q.end();
+  });
+}
 
 /** Prints a page without scripts in a hidden window. */
 async function pdf(html: Buffer): Promise<Buffer> {
@@ -63,9 +79,9 @@ async function pdf(html: Buffer): Promise<Buffer> {
   } finally { w.destroy(); await fs.rm(path.dirname(f), { recursive: true, force: true }); }
 }
 
-let idle: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
+let watch: NodeJS.Timeout | undefined, idle: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
 async function lock(): Promise<void> {
-  clearInterval(idle); clearInterval(clock);
+  clearInterval(idle); clearInterval(clock); clearInterval(watch);
   unwatchFile(vault.file);
   for (const p of prompts.values()) p.done(null);
   prompts.clear();
@@ -78,7 +94,9 @@ function opened(peer: Peer): Doc {
   watchFile(vault.file, { interval: 3000 }, () => {
     void vault.refresh().then(ch => { if (ch) { const r = redact(need()); for (const p of peers()) emit(p, 'doc', r); } }).catch(() => {});
   });
-  clearInterval(idle); clearInterval(clock);
+  clearInterval(idle); clearInterval(clock); clearInterval(watch);
+  let looking = false; const look = () => { if (looking || !vault.doc?.settings.approvals) return; looking = true; engine.approvals.list().catch(() => {}).finally(() => { looking = false; }); };
+  watch = setInterval(look, 20000); setTimeout(look, 2000).unref();
   idle = setInterval(() => { const m = vault.doc?.settings.autoLockMinutes ?? 0; if (m > 0 && vault.mode === 'password' && !engine.plans.busy() && powerMonitor.getSystemIdleTime() >= m * 60) void lock(); }, 15000);
   const turn = () => { if (vault.doc) for (const s of engine.dueNow()) void scheduled(s).catch(() => {}); };
   clock = setInterval(turn, 30000); setTimeout(turn, 5000).unref();
@@ -131,11 +149,11 @@ function wire(): void {
   handle('vault:changePassword', async (_p, mode, cur, next) => { need(); if (vault.mode === 'password' && !await vault.verify(cur)) throw new Error('WRONG_PASSWORD'); await vault.rewrap(mode, next); });
 
   handle('doc:get', () => redact(need()));
-  handle('doc:settings', (_p, s) => { const d = need(); d.settings = { ...d.settings, ...s }; d.settingsAt = Date.now(); return commit(); });
+  handle('doc:settings', (_p, s) => { const d = need(); if (s.approvals !== undefined && s.approvals !== d.settings.approvals) engine.approvals.reset(); d.settings = { ...d.settings, ...s }; d.settingsAt = Date.now(); return commit(); });
   handle('doc:favorite', (_p, id, on) => { const d = need(); d.favorites = [...d.favorites.filter(x => x !== id), ...(on ? [id] : [])]; d.settingsAt = Date.now(); return commit(); });
   handle('doc:forget', (_p, h) => { delete need().trusted[h]; return commit(); });
   handle('doc:put', async (_p, list, item) => {
-    const d = need(); if (!['conns', 'queries', 'templates', 'reports', 'schedules'].includes(list)) throw new Error('Unknown kind');
+    const d = need(); if (!['conns', 'queries', 'templates', 'reports', 'schedules', 'tenants'].includes(list)) throw new Error('Unknown kind');
     const l = d[list] as { id: string; updatedAt: number }[], at = l.findIndex(x => x.id === item.id);
     let next = { ...item, updatedAt: Date.now() } as (typeof l)[number];
     if (list === 'conns') {
@@ -146,20 +164,28 @@ function wire(): void {
       next = { ...c, password: c.savePassword ? password || undefined : undefined } as (typeof l)[number];
       await engine.changedConn(c.id);
     }
+    if (list === 'tenants') {
+      const { hasSecret: _h, signedIn: _s, ...t } = next as Doc['tenants'][number], old = d.tenants[at], same = old && old.tenant === t.tenant && old.clientId === t.clientId;
+      // Another organization or another application needs its own session.
+      next = { ...t, secret: t.mode === 'app' ? t.secret ?? (same ? old.secret : undefined) : undefined, refresh: t.mode === 'user' && same ? old.refresh : undefined, account: t.mode === 'user' && same ? old.account : undefined } as (typeof l)[number]; await engine.changedConn(t.id);
+    }
     if (at < 0) l.push(next); else l[at] = next;
     return commit();
   });
   handle('doc:remove', async (_p, list, id) => {
-    const d = need(); if (!['conns', 'queries', 'templates', 'reports', 'schedules'].includes(list)) throw new Error('Unknown kind');
-    if (list === 'conns') { await engine.changedConn(id); for (const s of d.schedules) s.conns = s.conns.filter(c => c !== id); }
+    const d = need(); if (!['conns', 'queries', 'templates', 'reports', 'schedules', 'tenants'].includes(list)) throw new Error('Unknown kind');
+    if (list === 'conns' || list === 'tenants') { await engine.changedConn(id); for (const s of d.schedules) s.conns = s.conns.filter(c => c !== id); }
     (d[list] as { id: string }[]) = (d[list] as { id: string }[]).filter(x => x.id !== id);
     d.deleted[id] = Date.now();
     return commit();
   });
 
   handle('conn:test', (_p, { hasPassword: _h, ...c }) => engine.test({ ...c, password: c.password ?? need().conns.find(x => x.id === c.id)?.password }));
-  handle('conn:open', async (_p, id) => { const d = engine.dir(id); await d.open(); return d.info; });
-  handle('conn:close', (_p, id) => engine.dir(id).close());
+  handle('conn:open', (_p, id) => engine.openAny(id));
+  handle('conn:close', (_p, id) => engine.closeAny(id));
+  handle('cloud:signIn', async (p, id) => { const i = await engine.signIn(id); if (!(p instanceof BrowserPeer)) await showWindow(); return i; });
+  handle('cloud:skus', (_p, id, fresh) => engine.skus(id, fresh));
+  handle('cloud:csv', (_p, c, kind, t, o) => engine.plans.csv(c, '', kind, parseCsv(t), o));
   handle('conn:states', () => engine.states());
   handle('conn:discover', (_p, d) => discover(d));
   handle('conn:localDomain', () => process.env.USERDNSDOMAIN?.toLowerCase() ?? (/^[^.]+\.(.+\..+)$/.exec(os.hostname())?.[1] ?? ''));
@@ -230,12 +256,18 @@ function wire(): void {
     return saveAs(p, `${base}.csv`, '\uFEFF' + [['Name', 'sAMAccountName', 'userPrincipalName', 'Password', 'DN'], ...engine.plans.passwords(id)].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n');
   });
 
+  handle('plan:ask', (_p, id, reason) => engine.askApproval(id, reason));
+  handle('approval:list', () => engine.approvals.list());
+  handle('approval:review', (_p, id) => engine.review(id));
+  handle('approval:reject', (_p, id, c) => engine.reject(id, c));
+  handle('approval:withdraw', (_p, id) => engine.withdraw(id));
+  handle('approval:me', async () => { const { name, print } = await engine.approvals.me(); return { name, print }; });
   handle('audit:list', (_p, from, n, find) => engine.audit.list(from, Math.min(n, 1000), find));
   handle('audit:verify', () => engine.audit.verify());
   handle('audit:export', async p => saveAs(p, `onering_audit_${new Date().toISOString().slice(0, 10)}.csv`, '\uFEFF' + [['N', 'Date', 'Account', 'Directory', 'Server', 'Operation', 'DN', 'Changes', 'OK', 'Error', 'Reason', 'Plan', 'Hash'], ...(await engine.audit.everything()).map(r => [String(r.n), new Date(r.at).toISOString(), r.who, r.conn, r.host, r.op, r.dn, r.diff.map(d => `${d.attr}: ${d.before.join('; ')} -> ${d.after.join('; ')}`).join(' | '), String(r.ok), r.error ?? '', r.reason ?? '', r.plan ?? '', r.hash])].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'));
 
   handle('ps:state', () => engine.ps.state());
-  handle('ps:run', async (_p, s, c, script, simulate) => { const d = c ? engine.dir(c) : null; if (d) { if (d.conn.readOnly && !simulate) throw new Error('This connection is read-only. Turn on simulation to run the script'); await d.open(); } return engine.ps.run(s, d, script, simulate); });
+  handle('ps:run', async (_p, s, c, script, simulate) => { const d = c ? engine.dir(c) : null; if (d) { if (d.conn.approve && !simulate) throw new Error('This directory only accepts changes approved by another person'); if (d.conn.readOnly && !simulate) throw new Error('This connection is read-only. Turn on simulation to run the script'); await d.open(); } return engine.ps.run(s, d, script, simulate); });
   handle('ps:stop', (_p, s) => engine.ps.stop(s));
 
   handle('io:open', async (p, kind) => {
@@ -249,7 +281,7 @@ function wire(): void {
   handle('io:restore', async (_p, t, pw) => {
     const b = await importBackup(t, pw), d = need(), now = Date.now();
     const add = <T extends { id: string; updatedAt: number }>(cur: T[], inc: T[]) => { for (const x of inc ?? []) if (!cur.some(y => y.id === x.id)) { cur.push({ ...x, updatedAt: now }); delete d.deleted[x.id]; } };
-    add(d.conns, b.conns); add(d.queries, b.queries); add(d.templates, b.templates); add(d.reports, b.reports); add(d.schedules, b.schedules);
+    add(d.conns, b.conns); add(d.queries, b.queries); add(d.templates, b.templates); add(d.reports, b.reports); add(d.schedules, b.schedules); add(d.tenants, b.tenants);
     d.trusted = { ...b.trusted, ...d.trusted }; d.favorites = [...new Set([...d.favorites, ...b.favorites])];
     return commit();
   });

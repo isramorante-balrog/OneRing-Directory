@@ -9,6 +9,15 @@ export interface Conn {
   hosts: string[]; domain: string; port: number; security: Security;
   username: string; password?: string; hasPassword?: boolean; savePassword: boolean;
   baseDn: string; env: Env; readOnly: boolean; order: number; pageSize: number;
+  /** Changes here need the approval of another person. */
+  approve?: boolean;
+}
+/** An organization of Microsoft Entra ID (Microsoft 365), reached with an app registration of its own. */
+export interface Tenant {
+  id: string; name: string; updatedAt: number; tenant: string; clientId: string;
+  /** With the session of a person, or as an application with a secret. */
+  mode: 'user' | 'app'; secret?: string; hasSecret?: boolean; refresh?: string; account?: string; signedIn?: boolean;
+  env: Env; readOnly: boolean; approve?: boolean;
 }
 export interface SavedQuery { id: string; name: string; mode: ConsoleMode; text: string; base?: string; scope?: 'base' | 'one' | 'sub'; attrs?: string; updatedAt: number }
 export type ConsoleMode = 'ldap' | 'sql' | 'ldif' | 'pwsh';
@@ -22,13 +31,21 @@ export interface Schedule {
 export interface Settings {
   lang: Lang; theme: 'dark' | 'light'; checkUpdates: boolean; autoLockMinutes: number;
   /** Ask for a reason or ticket before every change. */
-  requireReason: boolean; rowLimit: number; upnPattern: string; samPattern: string; namePattern: string; passwordLength: number;
+  requireReason: boolean; rowLimit: number; /** Shared folder where requests wait for approval, and the name others will see. */
+  approvals: string; myName: string; upnPattern: string; samPattern: string; namePattern: string; passwordLength: number;
 }
-export const DEFAULT_SETTINGS: Settings = { lang: 'es', theme: 'dark', checkUpdates: true, autoLockMinutes: 0, requireReason: false, rowLimit: 0, upnPattern: '%givenName%.%sn%', samPattern: '%givenName:1%%sn%', namePattern: '%givenName% %sn%', passwordLength: 16 };
+export const DEFAULT_SETTINGS: Settings = { lang: 'es', theme: 'dark', checkUpdates: true, autoLockMinutes: 0, requireReason: false, rowLimit: 0, approvals: '', myName: '', upnPattern: '%givenName%.%sn%', samPattern: '%givenName:1%%sn%', namePattern: '%givenName% %sn%', passwordLength: 16 };
 export interface Doc {
   conns: Conn[]; queries: SavedQuery[]; templates: Template[]; reports: CustomReport[]; schedules: Schedule[]; favorites: string[];
   trusted: Record<string, { fingerprint: string; addedAt: number }>; history: { at: number; mode: ConsoleMode; text: string }[];
   settings: Settings; settingsAt: number; deleted: Record<string, number>;
+  tenants: Tenant[];
+  /** Signs the requests and decisions made with this vault. The private half never leaves it. */
+  identity?: { pub: string; key?: string };
+  /** Other people's keys, by fingerprint, since the first time they were accepted. */
+  people: Record<string, { name: string; addedAt: number }>;
+  /** Requests decided from here, so that an old one cannot be used twice. */
+  decided: Record<string, number>;
 }
 export interface VaultStatus { state: 'new' | 'locked' | 'open'; mode?: 'password' | 'os'; osAvailable: boolean; path: string }
 export interface ConnInfo {
@@ -51,6 +68,7 @@ export interface AceView { who: string; sid: string; allow: boolean; rights: str
 export interface ObjView {
   ref: Ref; kind: ObjKind; name: string; path: string; off: boolean; locked: boolean; protected: boolean; deleted: boolean;
   attrs: AttrView[]; facts: Record<string, Cell>; memberOf: Ref2[]; members: Ref2[]; membersTotal: number; mandatory: string[]; optional: string[];
+  cloud?: { synced: boolean; dynamic: boolean; licenses: { id: string; name: string; byGroup: boolean; error?: string }[] };
 }
 export interface Ref2 { dn: string; name: string; kind: ObjKind; primary?: boolean; nested?: boolean; off?: boolean }
 export interface TreeNode { conn: string; dn: string; name: string; kind: ObjKind; leaf: boolean }
@@ -64,8 +82,21 @@ export type Action =
   | { do: 'join'; groups: string[] } | { do: 'leave'; groups: string[] } | { do: 'leaveAll' }
   | { do: 'protect'; on: boolean }
   | { do: 'set'; changes: { attr: string; mode: 'replace' | 'add' | 'remove' | 'clear'; values: string[] }[] }
-  | { do: 'offboard'; to?: string; note: string }
+  | { do: 'offboard'; to?: string; note: string; licenses?: boolean }
+  /** Only in Microsoft 365. */
+  | { do: 'revoke' } | { do: 'license'; add: string[]; remove: string[] }
   | { do: 'delegate'; to: string; what: Delegation[]; on: boolean };
+/** What was asked of the planner. It is what travels in a request: whoever approves works the plan out again with fresh values. */
+export type PlanCall =
+  | { kind: 'action'; a: Action; refs: Ref[] } | { kind: 'create'; list: NewObject[]; title?: string } | { kind: 'edit'; ref: Ref; changes: { attr: string; values: string[]; binary?: boolean }[] }
+  | { kind: 'csv'; conn: string; ou: string; of: NewKind | 'update'; rows: string[][]; o: { mustChange: boolean; enabled: boolean; groups: string[] } } | { kind: 'ldif'; conn: string; text: string };
+export type ApprovalState = 'pending' | 'running' | 'done' | 'rejected' | 'withdrawn' | 'invalid';
+export interface Approval {
+  id: string; at: number; by: string; print: string; mine: boolean; /** Seen before with the same key, new, or the same name with another key. */ known: 'yes' | 'new' | 'changed';
+  title: string; reason: string; ready: number; prod: boolean; danger: boolean; where: string[]; state: ApprovalState;
+  decidedAt?: number; decidedBy?: string; decidedByMe?: boolean; comment?: string; done?: number; error?: number; pending?: number; why?: string;
+  sample: { name: string; dn: string; op: string; diff: Diff[] }[];
+}
 /** Permissions over a folder that can be given to a person or a group. */
 export type Delegation = 'passwords' | 'unlock' | 'enable' | 'profile' | 'users' | 'members' | 'groups' | 'computers' | 'laps' | 'gpo';
 export interface NewObject { kind: NewKind; conn: string; ou: string; attrs: Record<string, string | string[]>; password?: string; mustChange?: boolean; enabled?: boolean; groups?: string[]; groupType?: number; /** Attributes that were made up from a pattern: when the value is taken, a number is added instead of failing. */ auto?: string[] }
@@ -76,6 +107,9 @@ export interface Step { i: number; conn: string; dn: string; name: string; kind:
 export interface PlanInfo {
   id: string; title: string; action: string; state: 'building' | 'ready' | 'running' | 'paused' | 'done' | 'cancelled'; createdAt: number; startedAt?: number; endedAt?: number;
   total: number; ready: number; skip: number; done: number; error: number; undone: number; danger: boolean; prod: boolean; reason?: string; manifest?: string; hasPasswords: boolean; canUndo: boolean; conns: string[]; note?: string;
+  /** Some directory of this plan only accepts approved changes. */
+  cloud?: boolean; locked?: boolean; /** It can be sent to another person. */ canAsk?: boolean;
+  approval?: { id: string; by: string; print: string; known: Approval['known']; at: number; reason: string; ready: number };
 }
 export interface RunOpts { batch: number; delay: number; parallel: number; stopAfter: number; reason: string }
 
@@ -83,7 +117,7 @@ export interface AuditRow { n: number; at: number; who: string; conn: string; ho
 export interface Finding { id: string; severity: 'critical' | 'high' | 'medium' | 'low' | 'info'; es: string; en: string; whyEs: string; whyEn: string; fixEs: string; fixEn: string; count: number; report?: string; ok: boolean; error?: string; sample: string[] }
 export interface Health { conn: string; at: number; score: number; findings: Finding[] }
 export interface Overview { conn: string; at: number; counts: Record<string, number> }
-export interface ReportInfo { id: string; cat: string; es: string; en: string; descEs: string; descEn: string; ad: boolean; params: Param[]; tags: string[]; custom?: boolean }
+export interface ReportInfo { id: string; cat: string; es: string; en: string; descEs: string; descEn: string; ad: boolean; params: Param[]; tags: string[]; custom?: boolean; cloud?: boolean }
 export interface Param { key: string; es: string; en: string; value: number }
 
 export interface PsOut { id: string; run: number; kind: 'text' | 'row' | 'error' | 'warning' | 'info' | 'done' | 'exit'; text?: string; row?: Record<string, string>; ms?: number }
@@ -97,7 +131,7 @@ export type PromptReq =
 export type PromptRes = { trust: 'once' | 'always' } | { username: string; password: string } | null;
 
 export interface Events {
-  doc: [Doc]; locked: []; web: [WebAccess]; update: [UpdateState]; prompt: [string, PromptReq]; conn: [ConnInfo]; set: [SetInfo]; plan: [PlanInfo]; ps: [PsOut]; health: [Health];
+  doc: [Doc]; approvals: [Approval[]]; locked: []; web: [WebAccess]; update: [UpdateState]; prompt: [string, PromptReq]; conn: [ConnInfo]; set: [SetInfo]; plan: [PlanInfo]; ps: [PsOut]; health: [Health];
 }
 export interface Rpc {
   'vault:status': () => VaultStatus; 'vault:create': (mode: 'password' | 'os', pw: string) => Doc; 'vault:unlock': (pw: string) => Doc; 'vault:lock': () => void;
@@ -105,6 +139,7 @@ export interface Rpc {
   'doc:get': () => Doc; 'doc:settings': (s: Partial<Settings>) => Doc; 'doc:favorite': (id: string, on: boolean) => Doc;
   'doc:put': <K extends Lists>(list: K, item: Doc[K][number]) => Doc; 'doc:remove': (list: Lists, id: string) => Doc; 'doc:forget': (host: string) => Doc;
   'conn:test': (c: Conn) => ConnInfo; 'conn:open': (id: string) => ConnInfo; 'conn:close': (id: string) => void; 'conn:states': () => ConnInfo[]; 'conn:discover': (domain: string) => string[]; 'conn:localDomain': () => string;
+  'cloud:signIn': (id: string) => ConnInfo; 'cloud:skus': (id: string, fresh?: boolean) => { id: string; part: string; name: string; total: number; used: number; status: string }[]; 'cloud:csv': (conn: string, kind: 'user' | 'group' | 'update', text: string, opts: { mustChange: boolean; enabled: boolean; groups: string[] }) => PlanInfo;
   'tree:children': (conn: string, dn: string | null) => TreeNode[];
   'dir:list': (conn: string, dn: string, deep: boolean) => string; 'dir:get': (ref: Ref) => ObjView; 'dir:find': (text: string, conns: string[], kinds?: ObjKind[], limit?: number) => Row[];
   'dir:acl': (ref: Ref) => { owner: string; protected: boolean; aces: AceView[] }; 'dir:meta': (ref: Ref) => { attr: string; at: number; version: number; where: string }[];
@@ -119,6 +154,7 @@ export interface Rpc {
   'plan:ldif': (conn: string, text: string) => PlanInfo; 'plan:edit': (ref: Ref, changes: { attr: string; values: string[]; binary?: boolean }[]) => PlanInfo; 'plan:undo': (id: string) => PlanInfo; 'plan:list': () => PlanInfo[]; 'plan:info': (id: string) => PlanInfo | null;
   'plan:steps': (id: string, from: number, n: number, only?: StepState) => { steps: Step[]; count: number }; 'plan:run': (id: string, o: RunOpts) => void; 'plan:pause': (id: string, on: boolean) => void; 'plan:cancel': (id: string) => void; 'plan:retry': (id: string) => PlanInfo; 'plan:drop': (id: string) => void;
   'plan:export': (id: string, what: 'manifest' | 'passwords' | 'ldif' | 'pwsh') => string | null;
+  'plan:ask': (id: string, reason: string) => void; 'approval:list': () => Approval[]; 'approval:review': (id: string) => PlanInfo; 'approval:reject': (id: string, comment: string) => void; 'approval:withdraw': (id: string) => void; 'approval:me': () => { name: string; print: string };
   'audit:list': (from: number, n: number, find: string) => { rows: AuditRow[]; count: number }; 'audit:verify': () => { ok: boolean; checked: number; brokenAt?: number }; 'audit:export': () => string | null;
   'ps:state': () => PsState; 'ps:run': (session: string, conn: string | null, script: string, simulate: boolean) => number; 'ps:stop': (session: string) => void;
   'io:open': (kind: 'csv' | 'ldif' | 'any') => { name: string; text: string } | null; 'io:decode': (name: string, data: Uint8Array) => { name: string; text: string }; 'io:backup': (pw: string) => string | null; 'io:restore': (text: string, pw: string) => Doc; 'app:saveFile': (name: string, data: Uint8Array) => string | null;
@@ -126,7 +162,8 @@ export interface Rpc {
   'update:state': () => UpdateState; 'update:check': () => UpdateState; 'update:install': () => void;
   'web:state': () => WebAccess; 'web:open': () => void; 'web:leave': () => void; 'web:background': (on: boolean) => WebAccess; 'web:off': () => WebAccess; 'web:revoke': (id: string) => WebAccess;
 }
-export type Lists = 'conns' | 'queries' | 'templates' | 'reports' | 'schedules';
+export type Lists = 'conns' | 'tenants' | 'queries' | 'templates' | 'reports' | 'schedules';
 export const uid = (): string => globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 export const newConn = (p: Partial<Conn> = {}): Conn => ({ id: uid(), name: '', updatedAt: 0, hosts: [], domain: '', port: 0, security: 'ldaps', username: '', savePassword: true, baseDn: '', env: 'prod', readOnly: false, order: 0, pageSize: 1000, ...p });
+export const newTenant = (p: Partial<Tenant> = {}): Tenant => ({ id: uid(), name: '', updatedAt: 0, tenant: '', clientId: '', mode: 'user', env: 'prod', readOnly: true, ...p });
 export const portOf = (c: Pick<Conn, 'port' | 'security'>): number => c.port || (c.security === 'ldaps' ? 636 : 389);

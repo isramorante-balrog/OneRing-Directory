@@ -21,7 +21,7 @@ export const tmp = mkdtempSync(path.join(os.tmpdir(), 'onering-lab-'));
 export const audit = new Audit(path.join(tmp, 'audit.jsonl'));
 export const settings = { ...DEFAULT_SETTINGS };
 export const sets = new Sets(() => {});
-export const plans = new Plans({ dir: id => { const d = dirs[id]; if (!d) throw new Error('no dir'); return d; }, audit, folder: path.join(tmp, 'manifests'), changed: () => {}, settings: () => settings, es: () => true });
+export const plans = new Plans({ dir: id => { const d = dirs[id]; if (!d) throw new Error('no dir'); return d; }, cloud: () => null, canAsk: () => false, claim: async () => {}, finish: async () => {}, audit, folder: path.join(tmp, 'manifests'), changed: () => {}, settings: () => settings, es: () => true });
 export const OPTS: RunOpts = { batch: 1000, delay: 0, parallel: 8, stopAfter: 0, reason: 'CHG-1' };
 
 let failed = 0;
