@@ -106,7 +106,7 @@ export async function whoDid(dir: Directory, topic: Topic, days: number, es: boo
   }));
   if (failed && failed === dcs.length) throw last;
   let deeds = readDeeds(found, es); if (topic === 'policy') deeds = deeds.filter(d => !d.dn || d.kind === 'gpo' || d.kind === 'domain');
-  const sids = [...new Set(deeds.filter(d => !d.dn && /^S-1-5-21-/.test(d.sid)).map(d => d.sid))], known = new Map<string, Obj>();
+  const sids = [...new Set(deeds.filter(d => !d.dn && /^S-1-5-(21|32)-/.test(d.sid)).map(d => d.sid))], known = new Map<string, Obj>();
   for (let i = 0; i < sids.length; i += 100) for (const x of await dir.all({ base: dir.info.base!, filter: `(|${sids.slice(i, i + 100).map(s => `(objectSid=${escapeBytes(sidBytes(s))})`).join('')})`, attrs: ['objectSid', 'objectClass', 'userAccountControl'], signal: o.signal }).catch(() => [])) known.set(x.sid() ?? '', x);
   for (const d of deeds) { const x = known.get(d.sid); if (x) { d.dn = x.dn; d.kind = x.kind; } }
   if (!deeds.length && !failed) notes.push(T('No hay movimientos en ese periodo. Si esperabas alguno, revisa que la auditoría de los controladores esté encendida: el manual explica cómo.', 'There are no movements in that period. If you expected any, check that auditing is on in the controllers: the manual explains how.'));
