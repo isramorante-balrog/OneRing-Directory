@@ -12,11 +12,14 @@ Todos los comandos son para **PowerShell 7 (`pwsh`)** y funcionan en Windows, ma
 | [6](#fase-6-evidencia-para-auditoría) | Reportes y evidencia para auditoría | No |
 | [7](#fase-7-consola-de-powershell) | Consola de PowerShell | **Sí, si quitas la simulación** |
 | [8](#fase-8-respaldar-y-restaurar-la-bóveda) | Respaldar y restaurar la bóveda | No |
-| [9](#fase-9-preparar-y-comprobar-el-código) | Preparar y comprobar el código | No |
-| [10](#fase-10-publicar-una-versión) | Publicar una versión | **Sí** |
-| [11](#fase-11-retirar-una-versión) | Retirar una versión | **Sí, borra** |
+| [9](#fase-9-delegar-control) | Delegar control de una carpeta | **Sí, permisos del directorio** |
+| [10](#fase-10-aprobaciones) | Aprobaciones entre dos personas | **Sí, al aprobar** |
+| [11](#fase-11-microsoft-365-y-entra-id) | Microsoft 365 y Entra ID | **Sí, tu organización** |
+| [12](#fase-12-preparar-y-comprobar-el-código) | Preparar y comprobar el código | No |
+| [13](#fase-13-publicar-una-versión) | Publicar una versión | **Sí** |
+| [14](#fase-14-retirar-una-versión) | Retirar una versión | **Sí, borra** |
 
-Para usar la aplicación bastan las fases 1 a 8. La versión 1.0.0 se probó contra Samba AD y OpenLDAP, no contra Windows Server: haz las fases 2 a 5 primero en un dominio de pruebas.
+Para usar la aplicación bastan las fases 1 a 8, y las 9 a 11 si usas esas funciones. El motor se prueba contra Windows Server 2022 y 2025, Samba AD y OpenLDAP; aun así, haz las fases 2 a 5 primero en un dominio de pruebas. Microsoft 365 se ha probado solo contra un servicio simulado.
 
 ## Fase 1. Descargar, verificar e instalar
 
@@ -34,7 +37,7 @@ Resultado esperado: `✓ Logged in to github.com account <tu usuario>`. Si no ap
 
 ```powershell
 $Repo   = 'isramorante-balrog/OneRing-Directory'
-$Tag    = 'v1.0.0'
+$Tag    = 'v1.1.0'
 $Folder = Join-Path $HOME 'Downloads' "onering-directory-$Tag"
 New-Item -ItemType Directory -Path $Folder -Force | Out-Null
 gh release download $Tag --repo $Repo --pattern '*win-x64.exe' --pattern 'SHA256SUMS.txt' --dir $Folder
@@ -367,9 +370,226 @@ Select-String -Path $Backup -Pattern 'empresa.local' -Quiet
 
 > **STOP & VERIFY:** confirma que restauras el archivo correcto antes de pulsar *Restaurar*.
 
-## Fase 9. Preparar y comprobar el código
+## Fase 9. Delegar control
 
-**9.1 Preparar**
+Delegar escribe permisos en la carpeta (OU). Los hace cumplir Active Directory, no esta app, y siguen vigentes hasta que los quites.
+
+**9.1 Preparar un grupo**
+
+Delega a un grupo, no a una persona: después solo cambias quién está en él. Créalo en *Explorador*, *Crear*, por ejemplo `Mesa de ayuda`.
+
+**9.2 Revisar**
+
+En *Explorador*, clic derecho en la carpeta, *Delegar control*:
+
+| Campo | Qué poner |
+|---|---|
+| Operación | *Dar permiso* o *Quitar permiso* |
+| Grupo o persona | `Mesa de ayuda` |
+| Qué podrá hacer | Uno o varios de los 10 permisos. *Restablecer contraseñas y desbloquear* es lo habitual para soporte |
+
+Pulsa *Revisar cambios*. Resultado esperado: 1 en *Por aplicar*, con los permisos que se agregan. Si el grupo ya los tenía, sale en *Sin cambios*.
+
+> **STOP & VERIFY:** confirma la carpeta y el grupo en la revisión antes de pulsar *Aplicar*. El permiso alcanza a todo lo que hay dentro, incluidas las subcarpetas.
+
+**9.3 Comprobar**
+
+En Windows, con el módulo de la fase 7:
+
+```powershell
+$OU = 'OU=Personas,DC=empresa,DC=local'
+(Get-Acl "AD:$OU").Access | Where-Object IdentityReference -like '*Mesa de ayuda' |
+    Select-Object ActiveDirectoryRights, AccessControlType, ObjectType, InheritedObjectType
+```
+
+`$OU` es la carpeta delegada. Resultado esperado: `Allow` en cada renglón. `ExtendedRight` corresponde al restablecimiento de contraseña y `ReadProperty, WriteProperty` a los atributos.
+
+> **STOP & VERIFY:** entra con una cuenta del grupo y confirma que puede restablecer la contraseña de una cuenta de prueba y que no puede borrar nada, antes de avisar al equipo.
+
+Las cuentas de grupos protegidos, como Domain Admins, no heredan estos permisos: así lo decide Active Directory. Para revertir, usa *Deshacer* o *Quitar permiso*.
+
+## Fase 10. Aprobaciones
+
+Una persona pide y otra aprueba. Se comunican por una carpeta compartida.
+
+**10.1 Crear la carpeta**
+
+```powershell
+$Share  = '\\servidor\aprobaciones'
+$Marker = Join-Path $Share "prueba-$env:USERNAME.txt"
+Set-Content -Path $Marker -Value 'ok'
+Get-Content $Marker
+Remove-Item $Marker
+```
+
+`$Share` es una carpeta que ambas personas puedan leer y escribir, y nadie más. Ejecútalo con las dos cuentas. Resultado esperado: `ok`. Las solicitudes van firmadas, no cifradas: muestran nombres y valores a quien abra la carpeta.
+
+**10.2 Configurar los dos equipos**
+
+En *Ajustes*, *Aprobaciones*, elige la misma carpeta y escribe el nombre de cada persona. Anota la huella que aparece ahí.
+
+**10.3 Exigir aprobación**
+
+En *Conexiones*, *Editar*, activa *Los cambios necesitan aprobación*. Resultado esperado: en las revisiones desaparece *Aplicar* y queda *Pedir aprobación*.
+
+Esto lo aplica la app de ese equipo. Para que nadie lo evite con otra herramienta, dale a quien pide una cuenta sin permiso de escritura.
+
+**10.4 Pedir y aprobar**
+
+1. Quien pide prepara el cambio, escribe el ticket y pulsa *Pedir aprobación*. Las solicitudes no pueden llevar contraseñas.
+2. Quien aprueba abre *Aprobaciones* y pulsa *Revisar*. La vista previa se calcula otra vez con los datos del momento.
+
+> **STOP & VERIFY:** la primera vez, confirma por teléfono o en persona que la huella mostrada es la de 10.2. Después confirma cada valor final antes de pulsar *Aprobar y aplicar*: se escribe en el directorio con tu cuenta.
+
+Resultado esperado: *Aplicada* en los dos equipos, en menos de un minuto. *Rechazar* pide un motivo que verá la otra persona.
+
+**10.5 Comprobar el registro**
+
+```powershell
+Get-ChildItem (Join-Path $Share 'onering-approvals') -Directory | Sort-Object Name | Select-Object -Last 1 | Get-ChildItem | Select-Object Name, Length
+```
+
+Resultado esperado: `request.json`, `decision.json` y `result.json`. No los edites: una solicitud alterada se marca y no se puede aplicar.
+
+## Fase 11. Microsoft 365 y Entra ID
+
+La app usa un registro de aplicación de tu propia organización. Este script lo crea; también puedes hacerlo a mano con los pasos que muestra *Microsoft 365*, *Agregar*. Necesitas poder registrar aplicaciones y dar consentimiento de administrador.
+
+**11.1 Instalar el módulo y entrar**
+
+```powershell
+Install-PSResource Microsoft.Graph.Authentication -Scope CurrentUser
+$Tenant = 'empresa.onmicrosoft.com'
+Connect-MgGraph -TenantId $Tenant -Scopes 'Application.ReadWrite.All', 'DelegatedPermissionGrant.ReadWrite.All' -NoWelcome
+Get-MgContext | Select-Object Account, TenantId, Scopes
+```
+
+| Parámetro | Significado |
+|---|---|
+| `-TenantId` | Organización, por dominio o identificador |
+| `-Scopes` | Permisos solo para esta preparación. Para el modo *Como aplicación* agrega `'AppRoleAssignment.ReadWrite.All'` |
+
+Resultado esperado: tu cuenta, el identificador de la organización y esos permisos.
+
+> **STOP & VERIFY:** confirma que `Account` y `TenantId` son de la organización correcta antes de seguir.
+
+**11.2 Ensayo: resolver los permisos**
+
+No cambia nada; solo busca cada permiso en Microsoft Graph.
+
+```powershell
+function Get-OneRingAccess {
+    param([ValidateSet('Read', 'Write')][string]$Level = 'Read', [ValidateSet('User', 'Application')][string]$Mode = 'User')
+    $Names = 'User.Read.All', 'Group.Read.All', 'Device.Read.All', 'Application.Read.All', 'AuditLog.Read.All', 'Reports.Read.All',
+             'Policy.Read.All', 'RoleManagement.Read.Directory', 'Organization.Read.All', 'LicenseAssignment.Read.All'
+    if ($Level -eq 'Write') {
+        $Names += 'User.ReadWrite.All', 'User.DeleteRestore.All', 'User.EnableDisableAccount.All', 'User.RevokeSessions.All',
+                  'User-PasswordProfile.ReadWrite.All', 'Group.ReadWrite.All', 'LicenseAssignment.ReadWrite.All'
+    }
+    $Url   = "/v1.0/servicePrincipals(appId='00000003-0000-0000-c000-000000000000')?`$select=id,appRoles,oauth2PermissionScopes"
+    $Graph = Invoke-MgGraphRequest -Method GET -Uri $Url -OutputType PSObject
+    $List  = $Mode -eq 'User' ? $Graph.oauth2PermissionScopes : $Graph.appRoles
+    foreach ($Name in $Names) {
+        $Found = $List | Where-Object value -eq $Name
+        [pscustomobject]@{ Permission = $Name; Found = [bool]$Found; Type = $Mode -eq 'User' ? 'Scope' : 'Role'; Id = $Found.id; GraphId = $Graph.id }
+    }
+}
+$Access = Get-OneRingAccess -Level Read -Mode User
+$Access | Format-Table Permission, Found, Type
+```
+
+| Parámetro | Significado |
+|---|---|
+| `-Level` | `Read` solo consulta. `Write` agrega los permisos para cambiar usuarios, grupos y licencias |
+| `-Mode` | `User`: cada quien entra con su cuenta (recomendado). `Application`: la app entra con un secreto propio |
+
+```text
+Permission         Found Type
+----------         ----- ----
+User.Read.All       True Scope
+Group.Read.All      True Scope
+```
+
+> **STOP & VERIFY:** confirma que `($Access | Where-Object Found -eq $false).Count` es `0` antes de crear el registro.
+
+**11.3 Crear el registro de aplicación**
+
+```powershell
+$Body = @{
+    displayName            = 'OneRing Directory'
+    signInAudience         = 'AzureADMyOrg'
+    publicClient           = @{ redirectUris = @('http://localhost') }
+    requiredResourceAccess = @(@{
+        resourceAppId  = '00000003-0000-0000-c000-000000000000'
+        resourceAccess = @($Access | ForEach-Object { @{ id = $_.Id; type = $_.Type } })
+    })
+} | ConvertTo-Json -Depth 6
+$App = Invoke-MgGraphRequest -Method POST -Uri '/v1.0/applications' -Body $Body -ContentType 'application/json' -OutputType PSObject
+$App | Select-Object displayName, appId, id
+```
+
+Resultado esperado: el nombre, `appId` (es el *Identificador de aplicación* que pide la app) e `id`. Todavía no tiene acceso a nada.
+
+**11.4 Dar consentimiento**
+
+> **STOP & VERIFY:** revisa la lista de `$Access` antes de ejecutar. Con `User` nadie obtiene más de lo que ya permiten sus roles. Con `Application` el secreto da por sí solo todos esos permisos sobre la organización completa.
+
+Modo `User`:
+
+```powershell
+$Sp = Invoke-MgGraphRequest -Method POST -Uri '/v1.0/servicePrincipals' -Body (@{ appId = $App.appId } | ConvertTo-Json) -ContentType 'application/json' -OutputType PSObject
+$Grant = @{ clientId = $Sp.id; consentType = 'AllPrincipals'; resourceId = $Access[0].GraphId; scope = $Access.Permission -join ' ' } | ConvertTo-Json
+Invoke-MgGraphRequest -Method POST -Uri '/v1.0/oauth2PermissionGrants' -Body $Grant -ContentType 'application/json' -OutputType PSObject | Select-Object consentType, scope
+```
+
+Resultado esperado: `AllPrincipals` y la lista de permisos.
+
+Modo `Application`, en lugar del anterior:
+
+```powershell
+$Sp = Invoke-MgGraphRequest -Method POST -Uri '/v1.0/servicePrincipals' -Body (@{ appId = $App.appId } | ConvertTo-Json) -ContentType 'application/json' -OutputType PSObject
+foreach ($Item in $Access) {
+    $Role = @{ principalId = $Sp.id; resourceId = $Item.GraphId; appRoleId = $Item.Id } | ConvertTo-Json
+    Invoke-MgGraphRequest -Method POST -Uri "/v1.0/servicePrincipals/$($Item.GraphId)/appRoleAssignedTo" -Body $Role -ContentType 'application/json' | Out-Null
+}
+$Limit  = (Get-Date).AddDays(180).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+$Secret = Invoke-MgGraphRequest -Method POST -Uri "/v1.0/applications/$($App.id)/addPassword" -Body (@{ passwordCredential = @{ displayName = 'OneRing Directory'; endDateTime = $Limit } } | ConvertTo-Json) -ContentType 'application/json' -OutputType PSObject
+$Secret | Select-Object displayName, endDateTime, secretText
+```
+
+Resultado esperado: `secretText`, que Microsoft muestra una sola vez y vence en 180 días. Pégalo en la app y no lo guardes en otro archivo. Si el primer comando responde que la aplicación no existe, espera unos segundos y repítelo.
+
+**11.5 Conectar la app**
+
+```powershell
+[pscustomobject]@{ Organizacion = $Tenant; Aplicacion = $App.appId } | Format-List
+Disconnect-MgGraph | Out-Null
+```
+
+En *Microsoft 365*, *Agregar organización*, copia esos dos valores, deja *Solo lectura* activado y pulsa *Guardar y entrar*. Resultado esperado: el navegador muestra que ya puedes cerrar la pestaña, y la app, la lista de usuarios.
+
+> **STOP & VERIFY:** confirma que el número de usuarios y el dominio coinciden con el centro de administración antes de quitar *Solo lectura*. Para cambiar datos se necesitan los permisos `Write` y un rol, como *Administrador de usuarios*.
+
+**11.6 Primer cambio**
+
+Igual que en las fases 3 a 5: una cuenta de prueba, revisar, aplicar, comprobar y deshacer. No se deshacen los cambios de contraseña ni el cierre de sesiones. Lo sincronizado desde Active Directory aparece en *Sin cambios*, porque se cambia en el dominio local.
+
+**11.7 Retirar el acceso**
+
+> **STOP & VERIFY:** confirma que `$App.displayName` y `$App.appId` son los del registro que quieres quitar antes de ejecutar. Todas las personas que lo usan perderán el acceso.
+
+```powershell
+Connect-MgGraph -TenantId $Tenant -Scopes 'Application.ReadWrite.All' -NoWelcome
+Invoke-MgGraphRequest -Method DELETE -Uri "/v1.0/applications/$($App.id)"
+```
+
+Resultado esperado: sin salida. Microsoft lo conserva 30 días entre las aplicaciones borradas.
+
+Referencias: [permisos de Microsoft Graph](https://learn.microsoft.com/en-us/graph/permissions-reference), [crear una aplicación](https://learn.microsoft.com/en-us/graph/api/application-post-applications), [consentimiento delegado](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-post) y [permisos de aplicación](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-approleassignedto).
+
+## Fase 12. Preparar y comprobar el código
+
+**12.1 Preparar**
 
 ```powershell
 git clone https://github.com/isramorante-balrog/OneRing-Directory.git
@@ -385,7 +605,7 @@ $env:ORD_DATA_DIR = Join-Path ([IO.Path]::GetTempPath()) 'ord-dev'
 npm start
 ```
 
-**9.2 Comprobar**
+**12.2 Comprobar**
 
 ```powershell
 npm run check
@@ -393,13 +613,15 @@ $LASTEXITCODE
 npm run build
 npm run test:browser # necesita Google Chrome; en Linux sin pantalla: xvfb-run -a npm run test:browser
 $LASTEXITCODE
+npm run test:cloud   # Microsoft 365 y aprobaciones, contra un servicio simulado
+$LASTEXITCODE
 ```
 
-Resultado esperado: `Test Files 5 passed`, `Tests 32 passed`, diez líneas `ok`, ninguna `FAIL`, y `0` las dos veces. El laboratorio con dominios reales está en [CONTRIBUTING.md](../CONTRIBUTING.md).
+Resultado esperado: `Test Files 6 passed`, `Tests 37 passed`, diez líneas `ok` en cada prueba de la interfaz, ninguna `FAIL`, y `0` las tres veces. El laboratorio con dominios reales está en [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-> **STOP & VERIFY:** confirma que los dos `$LASTEXITCODE` son `0` antes de empaquetar.
+> **STOP & VERIFY:** confirma que los tres `$LASTEXITCODE` son `0` antes de empaquetar.
 
-**9.3 Empaquetar en tu equipo**
+**12.3 Empaquetar en tu equipo**
 
 ```powershell
 npm run dist
@@ -409,7 +631,7 @@ npm run test:packaged -- $Exe.FullName
 
 `npm run dist` usa `--publish never`, así que nunca sube nada. En Linux el ejecutable es `release/linux-unpacked/onering-directory`. Resultado esperado: cuatro líneas `ok`.
 
-**9.4 Ensayo en los tres sistemas**
+**12.4 Ensayo en los tres sistemas**
 
 ```powershell
 $Repo = 'isramorante-balrog/OneRing-Directory'
@@ -427,14 +649,14 @@ gh run watch $RunId --repo $Repo --exit-status
 
 Resultado esperado: `windows`, `linux` y `macos` en verde, y los dos `publish` omitidos.
 
-## Fase 10. Publicar una versión
+## Fase 13. Publicar una versión
 
-**10.1 Notas y número de versión**
+**13.1 Notas y número de versión**
 
-Agrega a `CHANGELOG.md` una sección `## 1.0.1`; de ahí salen las notas de la versión. Sin ella, la publicación se detiene. Compruébalo con `node scripts/release-notes.mjs 1.0.1`, que debe mostrar ese texto.
+Agrega a `CHANGELOG.md` una sección `## 1.1.1`; de ahí salen las notas de la versión. Sin ella, la publicación se detiene. Compruébalo con `node scripts/release-notes.mjs 1.1.1`, que debe mostrar ese texto.
 
 ```powershell
-$Version = '1.0.1'
+$Version = '1.1.1'
 npm version $Version --no-git-tag-version
 git add package.json package-lock.json CHANGELOG.md
 git commit -m "Version $Version"
@@ -445,7 +667,7 @@ git push origin main
 
 > **STOP & VERIFY:** confirma que el flujo *CI* de ese commit está en verde (`gh run list --repo $Repo --limit 3`) y que `$Version` coincide con `package.json` antes de crear la etiqueta.
 
-**10.2 Publicar**
+**13.2 Publicar**
 
 ```powershell
 git tag "v$Version"
@@ -454,7 +676,7 @@ git push origin "v$Version"
 
 También puedes hacerlo desde la web: *Releases*, *Draft a new release*, escribe la etiqueta y pulsa *Publish release*. En ambos casos GitHub tarda unos 10 minutos en construir, probar y adjuntar los instaladores; si falla una prueba de Windows o Linux no adjunta ninguno.
 
-Windows y Linux se publican sin esperar a macOS. Si GitHub no tiene una máquina macOS libre, cancela esa parte. Puedes relanzarla con `gh run rerun $RunId --failed --repo $Repo`, o adjuntar los instaladores de un ensayo (9.4) que haya pasado en ese mismo commit:
+Windows y Linux se publican sin esperar a macOS. Si GitHub no tiene una máquina macOS libre, cancela esa parte. Puedes relanzarla con `gh run rerun $RunId --failed --repo $Repo`, o adjuntar los instaladores de un ensayo (12.4) que haya pasado en ese mismo commit:
 
 ```powershell
 gh workflow run attach.yml --repo $Repo -f tag="v$Version" -f run=$RunId
@@ -462,7 +684,7 @@ gh workflow run attach.yml --repo $Repo -f tag="v$Version" -f run=$RunId
 
 `tag` es la versión ya publicada y `run` el número del ensayo. Si el commit no coincide, el flujo se detiene sin subir nada.
 
-**10.3 Verificar**
+**13.3 Verificar**
 
 ```powershell
 gh release view "v$Version" --repo $Repo --json tagName,isDraft,assets --jq '{tag:.tagName, draft:.isDraft, files:[.assets[].name]}'
@@ -472,22 +694,22 @@ Resultado esperado, con siete instaladores y la lista de huellas:
 
 ```json
 {
-  "tag": "v1.0.1",
+  "tag": "v1.1.1",
   "draft": false,
   "files": [
-    "OneRing-Directory-1.0.1-linux-amd64.deb",
-    "OneRing-Directory-1.0.1-linux-x86_64.AppImage",
-    "OneRing-Directory-1.0.1-mac-arm64.dmg",
-    "OneRing-Directory-1.0.1-mac-x64.dmg",
-    "OneRing-Directory-1.0.1-win-arm64.exe",
-    "OneRing-Directory-1.0.1-win-x64.exe",
-    "OneRing-Directory-1.0.1-win-x64.zip",
+    "OneRing-Directory-1.1.1-linux-amd64.deb",
+    "OneRing-Directory-1.1.1-linux-x86_64.AppImage",
+    "OneRing-Directory-1.1.1-mac-arm64.dmg",
+    "OneRing-Directory-1.1.1-mac-x64.dmg",
+    "OneRing-Directory-1.1.1-win-arm64.exe",
+    "OneRing-Directory-1.1.1-win-x64.exe",
+    "OneRing-Directory-1.1.1-win-x64.zip",
     "SHA256SUMS.txt"
   ]
 }
 ```
 
-## Fase 11. Retirar una versión
+## Fase 14. Retirar una versión
 
 Primero ocúltala, que se puede deshacer:
 
@@ -514,6 +736,8 @@ gh release delete "v$Version" --repo $Repo --cleanup-tag
 | `src/main/sql.ts`, `ldif.ts`, `export.ts` | Consola y archivos | `npx vitest run test/unit/tools.test.ts` |
 | `src/main/plans.ts`, `audit.ts` | Revisión, aplicación, deshacer y bitácora | `npm run test:lab`; volumen: `npx tsx test/lab/speed.ts 50000` |
 | `src/main/reports/`, `health.ts` | Reportes y revisión de seguridad | `npm run test:lab` |
+| `src/main/ad/sd.ts` | Permisos y delegación | `npm run test:lab` |
+| `src/main/approvals.ts`, `src/main/cloud/` | Aprobaciones y Microsoft 365 | `npx vitest run test/unit/cloud.test.ts` y `npm run test:cloud` |
 | `src/main/pwsh.ts` | PowerShell | `npm run test:e2e` |
 | `src/main/web.ts`, `src/renderer/browser.ts` | Acceso desde el navegador | `npm run test:browser` |
 | `src/main/updates.ts` | Buscar e instalar versiones nuevas | `npx vitest run test/unit/updates.test.ts` y `npm run test:update` |

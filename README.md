@@ -1,6 +1,6 @@
 <p align="center"><img src="build/icon.png" width="96" alt=""></p>
 <h1 align="center">OneRing Directory</h1>
-<p align="center">Administra todos tus dominios de Active Directory y directorios LDAP desde una sola ventana. Gratis y de código abierto.<br><a href="README.en.md">English</a> · <a href="https://github.com/isramorante-balrog/OneRing-Directory/releases/latest">Descargar</a> · <a href="docs/RUNBOOK.md">Runbook</a> · <a href="SECURITY.md">Seguridad</a></p>
+<p align="center">Administra todos tus dominios de Active Directory, directorios LDAP y organizaciones de Microsoft 365 desde una sola ventana. Gratis y de código abierto.<br><a href="README.en.md">English</a> · <a href="https://github.com/isramorante-balrog/OneRing-Directory/releases/latest">Descargar</a> · <a href="docs/RUNBOOK.md">Runbook</a> · <a href="SECURITY.md">Seguridad</a></p>
 
 ![Inicio con tres dominios conectados a la vez](docs/img/inicio.png)
 
@@ -10,8 +10,11 @@
 |---|---|
 | **Varios dominios** | Conexiones sin límite, abiertas al mismo tiempo. Búsquedas, reportes y consultas sobre todas a la vez. Encuentra los controladores por DNS y pasa al siguiente si uno falla |
 | **Trabajo diario** | Desbloquear, restablecer contraseñas, crear, mover, renombrar, dar de baja, grupos, vencimientos, plantillas, papelera, LAPS y claves de BitLocker |
+| **Microsoft 365** | Usuarios, grupos, licencias, dispositivos, administradores y auditoría de Entra ID, con la misma vista previa y el mismo deshacer |
+| **Delegación** | Da o quita permisos por carpeta, como restablecer contraseñas. Los hace cumplir el propio Active Directory |
+| **Aprobaciones** | Una persona prepara el cambio y otra lo revisa y lo aplica con su cuenta, por una carpeta compartida y sin servidor |
 | **Operaciones grandes** | Selecciona miles de objetos o importa un CSV. Ves cada valor antes y después, eliges el ritmo, pausas, detienes, reintentas y deshaces |
-| **Reportes** | 190 predeterminados, los tuyos a partir de una consulta, resumen por columna, programación y salida en Excel, CSV, JSON, HTML y PDF |
+| **Reportes** | 236 predeterminados, 46 de ellos de Microsoft 365, los tuyos a partir de una consulta, resumen por columna, programación y salida en Excel, CSV, JSON, HTML y PDF |
 | **Auditoría** | Paquetes por norma o industria en un ZIP, con la huella SHA-256 de cada archivo |
 | **Seguridad** | Revisión de debilidades conocidas de Active Directory, con calificación, explicación y objetos afectados |
 | **Consola** | Filtros LDAP con ayuda para armarlos, SQL, LDIF y PowerShell con simulación `-WhatIf` activada |
@@ -19,9 +22,21 @@
 | **Navegador** | La misma interfaz en tu navegador, en una dirección local fija, con un botón para pasar de un lado al otro |
 | **Bóveda** | AES-256-GCM con contraseña maestra o el llavero del sistema, bloqueo automático y respaldo cifrado |
 
-Funciona en Windows, macOS y Linux, en español e inglés. No hay cuenta, telemetría, publicidad ni versión de pago. Lo único que consulta por su cuenta es si hay una versión nueva en GitHub, y se puede desactivar.
+Funciona en Windows, macOS y Linux, en español e inglés. No hay cuenta, telemetría, publicidad ni versión de pago. Aparte de los servidores que tú agregas, lo único que consulta por su cuenta es si hay una versión nueva en GitHub, y se puede desactivar.
 
 ![Vista previa de 103 cambios, con el valor anterior y el nuevo](docs/img/cambios.png)
+
+## Microsoft 365 y Entra ID
+
+![Usuarios de una organización de Microsoft 365 y la ficha de una persona](docs/img/nube.png)
+
+Entras con tu cuenta y tu segundo factor en la página de Microsoft, y solo puedes hacer lo que permitan tus roles. Usa un registro de aplicación de **tu** organización; el [runbook](docs/RUNBOOK.md#fase-11-microsoft-365-y-entra-id) trae el script que lo crea. Puedes empezar en solo lectura.
+
+## Aprobaciones
+
+![Una solicitud que espera revisión, con el valor anterior y el nuevo](docs/img/aprobaciones.png)
+
+Cada solicitud va firmada y una alterada se rechaza. Quien aprueba ve la vista previa recalculada con los datos del momento. El requisito de aprobación lo aplica esta app: para que nadie lo evite con otra herramienta, dale a quien pide una cuenta sin permiso de escritura.
 
 ## Reportes por norma e industria
 
@@ -29,13 +44,13 @@ Funciona en Windows, macOS y Linux, en español e inglés. No hay cuenta, teleme
 
 | Paquete | Reportes | Paquete | Reportes |
 |---|---|---|---|
-| SOX | 76 | RGPD y protección de datos | 16 |
-| PCI DSS 4.0 | 66 | NIST 800-53 y CIS | 95 |
-| ISO/IEC 27001:2022 | 69 | Banca y servicios financieros | 96 |
-| FDA 21 CFR Parte 11 (GxP) | 43 | Farmacéutica | 40 |
-| HIPAA | 26 | Educación | 28 |
+| SOX | 95 | RGPD y protección de datos | 20 |
+| PCI DSS 4.0 | 83 | NIST 800-53 y CIS | 121 |
+| ISO/IEC 27001:2022 | 95 | Banca y servicios financieros | 118 |
+| FDA 21 CFR Parte 11 (GxP) | 54 | Farmacéutica | 51 |
+| HIPAA | 40 | Educación | 32 |
 
-Un mismo reporte puede estar en varios paquetes. La selección parte de las normas y de los reportes que publican los productos del mercado, no de información interna de ninguna empresa. **Son evidencia de apoyo para una auditoría, no una certificación de cumplimiento.**
+Las cifras incluyen los de Microsoft 365, que aparecen al agregar una organización. Un mismo reporte puede estar en varios paquetes. La selección parte de las normas y de los reportes que publican los productos del mercado, no de información interna de ninguna empresa. **Son evidencia de apoyo para una auditoría, no una certificación de cumplimiento.**
 
 Fuentes: [reportes SOX de ADManager Plus](https://www.manageengine.com/products/ad-manager/windows-active-directory-sox-compliance-reports-list.html), [los 10 reportes de auditoría de Lepide](https://www.lepide.com/whitepaper/top-10-ad-audit-reports.pdf), [indicadores de Purple Knight](https://semperis.com/purple-knight/security-indicators/), [PCI DSS 8](https://learn.microsoft.com/en-us/entra/standards/pci-requirement-8), [21 CFR Parte 11](https://www.ecfr.gov/current/title-21/chapter-I/subchapter-A/part-11/) y [Anexo 72 de la CNBV](https://tenable.com/sc-dashboards/cnbv-user-and-access-management).
 
@@ -72,7 +87,7 @@ Funciones publicadas por cada fabricante, consultadas en diciembre de 2026.
 
 | Producto | Lo que inspiró | Lo que ellos tienen y aquí no |
 |---|---|---|
-| [ADManager Plus](https://www.manageengine.com/products/ad-manager/features.html) | Cambios masivos, CSV, plantillas, reportes por norma y programados | Delegación a técnicos, flujos de aprobación, Microsoft 365 |
+| [ADManager Plus](https://www.manageengine.com/products/ad-manager/features.html) | Cambios masivos, CSV, plantillas, reportes por norma y programados | Administración completa de Exchange, Teams y SharePoint, flujos de aprobación de varios niveles, portal web para técnicos |
 | [Adaxes](https://www.adaxes.com/info/features) | Patrones de nombres, baja en un paso, uso desde el navegador | Portal para varios usuarios, autoservicio, reglas automáticas |
 | [LDAP Administrator](https://ldapadministrator.com/features.htm) | SQL sobre LDAP, LDIF, esquema, varios servidores | Catálogo más amplio de directorios probados |
 
@@ -93,9 +108,10 @@ Contra un controlador Samba AD, crear 2,260 usuarios con contraseña tomó unos 
 
 ## Lo que todavía no hace
 
-- **No se ha probado contra Windows Server.** Las pruebas usan Samba AD y OpenLDAP. Empieza con una conexión de *solo lectura* o un dominio de pruebas y [reporta lo que falle](https://github.com/isramorante-balrog/OneRing-Directory/issues).
-- Es una aplicación para una persona por equipo: no hay delegación, aprobaciones ni portal de autoservicio.
-- No administra Entra ID ni Microsoft 365.
+- **No se ha probado en el dominio real de una empresa.** Las pruebas automáticas del motor pasan contra Windows Server 2022 y 2025, Samba AD y OpenLDAP, con un solo controlador por dominio. Empieza con una conexión de *solo lectura* y [reporta lo que falle](https://github.com/isramorante-balrog/OneRing-Directory/issues).
+- **Microsoft 365 se ha probado solo contra un servicio simulado** hecho a partir de la documentación de Microsoft Graph, no contra una organización real. Empieza en solo lectura.
+- De Microsoft 365 administra usuarios, grupos y licencias. Dispositivos, aplicaciones y directivas son solo de consulta. No administra buzones, Teams ni SharePoint.
+- No tiene portal de autoservicio. Las aprobaciones son de una sola persona y no aceptan cambios que lleven contraseñas.
 - Pide usuario y contraseña. No usa Kerberos ni la sesión actual de Windows. El modo sellado en el puerto 389 usa NTLMv2; si tu dominio lo bloquea, usa LDAPS o StartTLS.
 - Muestra qué cambió y cuándo, no quién lo hizo fuera de la app: eso está en el registro de seguridad de los controladores.
 - No envía reportes por correo; los guarda en la carpeta que elijas.
@@ -109,6 +125,7 @@ npm ci                # dependencias
 npm start             # compilar y abrir
 npm run check         # tipos, estilo y pruebas unitarias
 npm run test:browser  # la interfaz dentro de Chrome, contra un directorio de prueba
+npm run test:cloud    # Microsoft 365 y aprobaciones, contra un servicio simulado
 npm run dist          # instaladores en release/
 ```
 
