@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, BadgeCheck, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Download, FolderOpen, Pause, Play, RotateCcw, Square, Undo2, XCircle } from 'lucide-react';
 import type { PlanInfo, RunOpts, Step, StepState } from '../../shared/types.ts';
 import { call, explain, inBrowser, L, num, when } from '../bridge.ts';
-import { act, ask, closeModal, connName, fail, showPlan, toast, useStore } from '../store.ts';
+import { act, ask, closeModal, connName, fail, get, set, showPlan, toast, useStore } from '../store.ts';
 import { Busy, Dialog, Field, KindIcon, menu } from '../ui/kit.tsx';
 
 const icon: Record<StepState, typeof CheckCircle2> = { ready: CircleDashed, skip: CircleSlash, done: CheckCircle2, error: XCircle, undone: Undo2 };
+/** One line of what a step does, so that a list reads without opening anything. */
+const brief = (s: Step): string => [...s.diff.slice(0, 3).map(d => { const [a, b] = [d.before, d.after].map(v => v.length > 2 ? L(`${v.length} valores`, `${v.length} values`) : v.join(', ').slice(0, 60)); return `${d.attr}: ${[a, b || L('(vacío)', '(empty)')].filter(Boolean).join(' → ')}`; }), ...(s.diff.length > 3 ? [`+${s.diff.length - 3}`] : []), ...(s.note ? [s.note] : [])].join(' · ');
 export const stateName = (s: StepState): string => ({ ready: L('Pendiente', 'Pending'), skip: L('Sin cambios', 'No change'), done: L('Hecho', 'Done'), error: 'Error', undone: L('Deshecho', 'Undone') })[s];
 export const planState = (p: PlanInfo): string => ({ building: L('Preparando', 'Preparing'), ready: L('En revisión', 'In review'), running: L('En marcha', 'Running'), paused: L('En pausa', 'Paused'), done: p.error ? L('Terminó con errores', 'Finished with errors') : L('Terminada', 'Finished'), cancelled: L('Detenida', 'Stopped') })[p.state];
 const PAGE = 100;
@@ -19,7 +21,7 @@ export function PlanDialog({ id }: { id: string }) {
   const go = () => { if (p.locked && p.canAsk) { request(); return; } if (!review || !p.ready || !okTyped || p.locked) return; if (must && !o.reason.trim()) { toast(L('Escribe el motivo o ticket.', 'Write the reason or ticket.'), 'error'); return; } setTyped(''); call('plan:run', id, o).catch(fail); };
   const close = () => { closeModal(); if (p.state === 'ready' && !p.startedAt) void call('plan:drop', id).catch(() => {}); };
   const save = (what: 'manifest' | 'passwords' | 'ldif' | 'pwsh') => act(async () => { if (await call('plan:export', id, what)) toast(L('Archivo guardado', 'File saved')); });
-  const request = act(async () => { let why: string | null = o.reason.trim(); if (!why) why = await ask(L('Pedir aprobación', 'Ask for approval'), L('Motivo o ticket', 'Reason or ticket')); if (!why) return; await call('plan:ask', id, why); closeModal(); toast(L('Solicitud enviada. Verás el resultado en Aprobaciones.', 'Request sent. You will see the result in Approvals.')); });
+  const request = act(async () => { let why: string | null = o.reason.trim(); if (!why) why = await ask(L('Pedir aprobación', 'Ask for approval'), L('Motivo o ticket', 'Reason or ticket')); if (!why) return; await call('plan:ask', id, why); closeModal(); set({ bump: get().bump + 1 }); toast(L('Solicitud enviada. Verás el resultado en Aprobaciones.', 'Request sent. You will see the result in Approvals.')); });
   const n = (k: keyof RunOpts, v: string) => setO({ ...o, [k]: Math.max(0, Number(v) || 0) });
   const tabs: [StepState | '', string, number][] = [['', L('Todos', 'All'), p.total], ['ready', L('Por aplicar', 'To apply'), p.ready], ['done', L('Hechos', 'Done'), p.done], ['error', L('Con error', 'With errors'), p.error], ['skip', L('Sin cambios', 'No change'), p.skip], ['undone', L('Deshechos', 'Undone'), p.undone]];
   return <Dialog size="full" title={p.title} sub={<>{p.conns.map(connName).join(', ')} · {planState(p)}{p.endedAt ? ` · ${when(p.endedAt)}` : ''}</>} onClose={close} onSubmit={go} foot={<>
@@ -42,7 +44,7 @@ export function PlanDialog({ id }: { id: string }) {
     {!p.ready && !p.startedAt && <p className="note">{L('No hay nada que aplicar. Revisa los avisos de cada objeto.', 'There is nothing to apply. Check the notice of each object.')}</p>}
     <div className="tabsrow" role="tablist">{tabs.filter(([k, , c]) => !k || c).map(([k, t, c]) => <button key={k} type="button" role="tab" aria-selected={only === k} className={only === k ? 'on' : ''} onClick={() => { setOnly(k); setFrom(0); }}>{t}<b>{num(c)}</b></button>)}</div>
     <div className="steps" tabIndex={0}>{steps.map(s => { const I = icon[s.state], op = shown === s.i || (p.total === 1 && shown !== -1); return <div key={s.i} className={`step ${s.state}`}>
-      <button type="button" className="stephead" aria-expanded={op} onClick={() => setShown(op ? -1 : s.i)}><ChevronRight size={13} className={op ? 'down' : ''} /><I size={15} aria-label={stateName(s.state)} /><KindIcon k={s.kind} size={14} /><b>{s.name}</b><span>{s.error ? explain(new Error(s.error)) : s.note ?? s.diff.map(d => d.attr).join(', ')}</span></button>
+      <button type="button" className="stephead" aria-expanded={op} onClick={() => setShown(op ? -1 : s.i)}><ChevronRight size={13} className={op ? 'down' : ''} /><I size={15} aria-label={stateName(s.state)} /><KindIcon k={s.kind} size={14} /><b>{s.name}</b><span>{s.error ? explain(new Error(s.error)) : brief(s)}</span></button>
       {op && <div className="diff"><code>{s.dn}</code>{s.diff.map((d, i) => <div key={i}><b>{d.attr}</b><span className="before">{d.before.join('\n') || L('(vacío)', '(empty)')}</span><span className="after">{d.after.join('\n') || L('(vacío)', '(empty)')}</span></div>)}{s.note && s.error && <p>{s.note}</p>}</div>}
     </div>; })}</div>
     {count > PAGE && <div className="row pager"><button type="button" className="small" disabled={!from} onClick={() => setFrom(Math.max(0, from - PAGE))}>{L('Anteriores', 'Previous')}</button><span>{num(from + 1)} – {num(Math.min(count, from + PAGE))} / {num(count)}</span><button type="button" className="small" disabled={from + PAGE >= count} onClick={() => setFrom(from + PAGE)}>{L('Siguientes', 'Next')}</button></div>}

@@ -14,7 +14,7 @@ export function TenantDialog({ tenant, isNew }: { tenant: Tenant; isNew: boolean
     try {
       await call('doc:put', 'tenants', { ...t, tenant: t.tenant.trim(), clientId: t.clientId.trim(), name: t.name.trim() || t.tenant.trim(), secret: t.mode === 'app' ? secret : undefined });
       const i = await call('cloud:signIn', t.id); setRes(i); if (!t.name.trim() && i.netbios) await call('doc:put', 'tenants', { ...get().doc!.tenants.find(x => x.id === t.id)!, name: i.netbios });
-      closeModal(); set({ cloud: { tenant: t.id, tab: 'cl-users' } }); go('cloud');
+      closeModal(); set({ cloud: { tenant: t.id, tab: 'cl-users' }, bump: get().bump + 1 }); go('cloud');
     } catch (e) { setRes(explain(e)); } finally { setBusy(false); }
   };
   return <Dialog size="wide" title={isNew ? L('Agregar organización de Microsoft 365', 'Add Microsoft 365 organization') : t.name} onSubmit={() => { if (ok && !busy) void save(); }} foot={<><i /><button type="button" onClick={closeModal}>{L('Cancelar', 'Cancel')}</button><button className="primary" disabled={!ok || busy}>{busy && <Busy />}{busy && t.mode === 'user' ? L('Termina en tu navegador', 'Finish in your browser') : L('Guardar y entrar', 'Save and sign in')}</button></>}>

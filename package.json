@@ -1,7 +1,7 @@
 {
   "name": "onering-directory",
   "productName": "OneRing Directory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Free and open source Active Directory and LDAP administrator: bulk operations with preview and undo, audit reports, LDAP, SQL and PowerShell consoles.",
   "license": "MIT",
   "author": {
@@ -51,6 +51,7 @@
     "test:lab": "tsx test/lab/lab.ts",
     "test:e2e": "node test/e2e/smoke.mjs",
     "test:browser": "node test/e2e/browser.mjs",
+    "test:cloud": "node test/e2e/cloud.mjs",
     "test:packaged": "node test/e2e/packaged.mjs",
     "test:update": "node test/e2e/update.mjs",
     "dist": "npm run build && electron-builder --publish never",

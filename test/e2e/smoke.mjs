@@ -52,6 +52,12 @@ await step('select by filter and disable in bulk, with a typed confirmation', as
   eq(await page.locator('.dialog footer .danger, .dialog footer .primary').last().isDisabled(), true, 'can be applied without confirming'); await apply(300);
   const f = readdirSync(path.join(profile, 'manifests')).filter(x => /^onering_manifest_disable_/.test(x)); eq(f.length, 1, 'manifest'); const m = JSON.parse(readFileSync(path.join(profile, 'manifests', f[0]), 'utf8')); eq(JSON.stringify(m).includes('Anillo-Unico'), false); await closeAll();
 });
+await step('delegate control of the folder, see who can, and undo it', async () => {
+  const node = page.locator('.node', { hasText: `E2E ${run}` }), rights = async () => (await call(page, 'dir:acl', { conn: 'riv', dn: OU })).aces.length;
+  const before = await rights(); await node.click({ button: 'right' }); await page.locator('.menu button', { hasText: 'Delegate control' }).click(); await page.locator('.dialog').getByPlaceholder('Search for a group').fill('Domain Users'); await page.locator('.dialog .finder button', { hasText: 'Domain Users' }).first().click();
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'delegate.png') }); await page.locator('.dialog footer .primary').click(); await apply(1); if (await rights() === before) throw new Error('nothing was delegated');
+  await btn('Undo').click(); await apply(1); eq(await rights(), before, 'undo'); await closeAll();
+});
 await step('a report, its summary, and every export format', async () => {
   await rail('Reports'); await X('Search reports').fill('disabled users'); await page.locator('.reports li button:not(.ib)').first().click(); await until(async () => /result/.test(await page.locator('.count').innerText()) && !await page.locator('.count .spin').count(), 'no result');
   await X('Summary by column').click(); await page.locator('.summary li').first().waitFor();
