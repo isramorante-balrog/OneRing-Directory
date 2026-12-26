@@ -395,7 +395,7 @@ npm run test:browser # necesita Google Chrome; en Linux sin pantalla: xvfb-run -
 $LASTEXITCODE
 ```
 
-Resultado esperado: `Test Files 5 passed`, `Tests 31 passed`, diez líneas `ok`, ninguna `FAIL`, y `0` las dos veces. El laboratorio con dominios reales está en [CONTRIBUTING.md](../CONTRIBUTING.md).
+Resultado esperado: `Test Files 5 passed`, `Tests 32 passed`, diez líneas `ok`, ninguna `FAIL`, y `0` las dos veces. El laboratorio con dominios reales está en [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 > **STOP & VERIFY:** confirma que los dos `$LASTEXITCODE` son `0` antes de empaquetar.
 

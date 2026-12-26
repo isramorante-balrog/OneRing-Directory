@@ -40,6 +40,10 @@ export class Directory {
   info: ConnInfo;
   private client?: LdapClient;
   private opening?: Promise<LdapClient>;
+  /** OpenLDAP keeps the pages of one search per connection, so searches that overlap get another connection. */
+  private spares: LdapClient[] = []; private paging = new Set<LdapClient>();
+  /** Certificates accepted for this session only. */
+  private accepted = new Map<string, string>();
   private secret?: { username: string; password: string };
   root!: Obj;
   private sids = new Map<string, Promise<string>>();
@@ -77,8 +81,8 @@ export class Directory {
   async dial(host: string, timeout = 12000): Promise<LdapClient> {
     const c = await LdapClient.connect({ host, port: portOf(this.conn), security: this.conn.security, timeout, trust: async (cert, why) => {
       const known = this.host.trusted(host);
-      if (known && known === cert.fingerprint256) return true;
-      return this.host.askTrust(this.conn, host, cert, why, known);
+      if ((known ?? this.accepted.get(host)) === cert.fingerprint256) return true;
+      const yes = await this.host.askTrust(this.conn, host, cert, why, known); if (yes) this.accepted.set(host, cert.fingerprint256); return yes;
     } });
     try {
       if (!this.secret && this.conn.username) {
@@ -110,14 +114,26 @@ export class Directory {
     info.host = host;
     this.info = { ...this.info, ...info };
   }
-  async close(forget = true): Promise<void> { const c = this.client; this.client = undefined; if (forget) this.secret = undefined; await c?.unbind(); this.state({ state: 'off' }); }
+  private async lane(o: SearchOpts): Promise<LdapClient> {
+    const main = await this.open(); if (this.isAd || o.scope === 'base') return main;
+    this.spares = this.spares.filter(c => !c.closed);
+    let c = [main, ...this.spares].find(x => !this.paging.has(x));
+    if (!c) { c = await this.dial(this.info.host!); if (this.client !== main) { c.destroy(); throw new Error('CANCELLED'); } this.spares.push(c); }
+    this.paging.add(c); return c;
+  }
+  private leave(c: LdapClient): void {
+    if (!this.paging.delete(c) || c === this.client || this.spares.filter(x => !this.paging.has(x)).length <= 3) return;
+    this.spares = this.spares.filter(x => x !== c); void c.unbind();
+  }
+  async close(forget = true): Promise<void> { const c = this.client; this.client = undefined; if (forget) { this.secret = undefined; this.accepted.clear(); } for (const s of this.spares.splice(0)) void s.unbind(); await c?.unbind(); this.state({ state: 'off' }); }
 
   /** Reads start again once if the server had dropped an idle connection. */
   async *search(o: SearchOpts): AsyncGenerator<Obj[], void, void> {
     for (let again = 0; ; again++) {
-      let any = false;
-      try { const c = await this.open(); for await (const p of c.search({ pageSize: this.conn.pageSize || 1000, ...o })) { any = true; yield p.map(e => new Obj(e)); } return; }
+      let any = false, c: LdapClient | undefined;
+      try { c = await this.lane(o); for await (const p of c.search({ pageSize: this.conn.pageSize || 1000, ...o })) { any = true; yield p.map(e => new Obj(e)); } return; }
       catch (e) { if (any || again || e instanceof LdapError || !/closed the connection|ECONNRESET|EPIPE/.test(String(e))) throw e; }
+      finally { if (c) this.leave(c); }
     }
   }
   async all(o: SearchOpts): Promise<Obj[]> { const out: Obj[] = []; for await (const p of this.search(o)) for (const e of p) out.push(e); return out; }

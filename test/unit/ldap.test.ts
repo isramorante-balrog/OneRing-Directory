@@ -4,6 +4,8 @@ import { Reader, sizeOf, Writer } from '../../src/main/ldap/ber.ts';
 import { canonical, escapeRdn, isUnder, nameOf, parentDn, sameDn, splitDn } from '../../src/main/ldap/dn.ts';
 import { escapeFilter, parseFilter, writeFilter } from '../../src/main/ldap/filter.ts';
 import { md4, ntHash, ntlmv2, Rc4 } from '../../src/main/ldap/ntlm.ts';
+import { Directory } from '../../src/main/directory.ts';
+import { newConn } from '../../src/shared/types.ts';
 import { fake, type Fake } from '../fake.ts';
 
 let f: Fake; beforeAll(async () => { f = await fake(2500); }); afterAll(() => f.close());
@@ -18,6 +20,12 @@ test('results longer than a page arrive whole', async () => {
 test('many operations at once on one connection', async () => {
   const c = await open(), l = await Promise.all(Array.from({ length: 200 }, (_x, i) => c.read(`uid=p${i + 1},ou=people,dc=demo,dc=test`)));
   expect(l.every((e, i) => e?.attrs['uid']?.[0]?.toString() === `p${i + 1}`)).toBe(true); expect(await c.read('uid=nobody,ou=people,dc=demo,dc=test')).toBeNull(); await c.unbind();
+});
+test('searches that overlap do not mix their pages, even one inside another', async () => {
+  const d = new Directory(newConn({ hosts: ['127.0.0.1'], port: f.port, security: 'plain', username: 'cn=admin', password: 'secreta', pageSize: 200 }), { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {} }), o = { base: 'dc=demo,dc=test', filter: '(objectClass=inetOrgPerson)' };
+  expect((await Promise.all(Array.from({ length: 12 }, () => d.all(o)))).map(l => l.length)).toEqual(Array(12).fill(2500));
+  let n = 0; for await (const p of d.search({ ...o, pageSize: 1000 })) n += p.length + (await d.all(o)).length; expect(n).toBe(2500 * 4);
+  await d.close();
 });
 test('add, modify and delete', async () => {
   const c = await open(), dn = 'uid=ñandú,ou=people,dc=demo,dc=test';

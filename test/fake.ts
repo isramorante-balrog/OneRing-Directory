@@ -29,7 +29,7 @@ export async function fake(people = 0, password = 'secreta'): Promise<Fake> {
   const socks = new Set<net.Socket>(), out: Fake = { port: 0, entries, searches: 0, close: () => { server.close(); out.drop(); }, drop: () => { for (const s of socks) s.destroy(); } };
   const server = net.createServer(sock => {
     socks.add(sock); sock.setNoDelay(true); sock.on('close', () => socks.delete(sock)); sock.on('error', () => {});
-    let buf: Buffer = Buffer.alloc(0), bound = false, searches = 0; const open = new Map<number, { dn: string; a: Attrs }[]>();
+    let buf: Buffer = Buffer.alloc(0), bound = false, searches = 0, open: { id: number; hits: { dn: string; a: Attrs }[] } | undefined;
     const send = (id: number, f: (w: Writer) => void, cookie?: Buffer) => sock.write(new Writer().seq(w => { w.int(id); f(w); if (cookie) w.seq(c => c.seq(x => { x.str('1.2.840.113556.1.4.319'); x.str(new Writer().seq(v => { v.int(0); v.str(cookie); }).done()); }), 0xa0); }).done());
     const end = (id: number, tag: number, code = 0, text = '', cookie?: Buffer) => send(id, w => w.seq(x => { x.int(code, 0x0a); x.str(''); x.str(text); }, tag), cookie);
     const handle = (b: Buffer) => {
@@ -42,9 +42,10 @@ export async function fake(people = 0, password = 'secreta'): Promise<Fake> {
         if (!bound) { end(id, 0x65, 50); return; }
         if (!entries.has(normDn(dn))) { end(id, 0x65, 32); return; }
         let from = 0, search = 0, size = Infinity; if (m.more) { const c = new Reader(m.next().body); while (c.more) { const x = c.seq(); if (x.str() !== '1.2.840.113556.1.4.319') continue; let v = x.next(); if (v.tag === 1) v = x.next(); const p = new Reader(v.body).seq(); size = p.int(); [search = 0, from = 0] = String(p.str()).split(':').map(Number); } }
-        // The matches of each search are kept between its pages, as a real server does.
-        const hits = open.get(search) ?? (scope === 0 ? [entries.get(normDn(dn))!] : [...entries.values()]).filter(e => (scope === 0 || (scope === 1 ? normDn(parentDn(e.dn)) === normDn(dn) : isUnder(e.dn, dn))) && match(Object.assign(new Reader(body), { at }), e.a)), more = from + size < hits.length;
-        search ||= ++searches; if (more) open.set(search, hits); else open.delete(search);
+        // Like OpenLDAP, it keeps the pages of one search per connection. A new search forgets the one before.
+        if (search && open?.id !== search) { end(id, 0x65, 2, 'paged results cookie is invalid'); return; }
+        const hits = (search ? open!.hits : undefined) ?? (scope === 0 ? [entries.get(normDn(dn))!] : [...entries.values()]).filter(e => (scope === 0 || (scope === 1 ? normDn(parentDn(e.dn)) === normDn(dn) : isUnder(e.dn, dn))) && match(Object.assign(new Reader(body), { at }), e.a)), more = from + size < hits.length;
+        search ||= ++searches; if (size !== Infinity) open = more ? { id: search, hits } : undefined;
         for (const e of hits.slice(from, from + size)) send(id, w => w.seq(x => { x.str(e.dn); x.seq(y => { for (const [k, v] of Object.entries(e.a)) if (!want.length || want.includes('*') || want.includes(k.toLowerCase())) y.seq(z => { z.str(k); z.seq(s => v.forEach(i => s.str(i)), 0x31); }); }); }, 0x64));
         end(id, 0x65, 0, '', size === Infinity ? undefined : Buffer.from(more ? `${search}:${from + size}` : '')); return;
       }
