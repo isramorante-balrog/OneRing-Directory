@@ -30,6 +30,9 @@ $Acl = Get-Acl 'AD:\DC=rivendell,DC=test' -Audit
 $Everyone = [Security.Principal.SecurityIdentifier]'S-1-1-0'
 $Acl.AddAuditRule([DirectoryServices.ActiveDirectoryAuditRule]::new($Everyone, 'CreateChild, DeleteChild, Delete, DeleteTree, WriteProperty, WriteDacl, WriteOwner', 'Success', [DirectoryServices.ActiveDirectorySecurityInheritance]::All))
 Set-Acl 'AD:\DC=rivendell,DC=test' $Acl
+# The directory carries the rule down on its own time.
+for ($i = 0; $i -lt 60 -and -not ((Get-Acl 'AD:\CN=Users,DC=rivendell,DC=test' -Audit).Audit | Where-Object { $_.IsInherited -and $_.ActiveDirectoryRights -match 'WriteProperty' }); $i++) { Start-Sleep 3 }
+"Waited $($i * 3) seconds for the audit rule"
 Add-KdsRootKey -EffectiveTime (Get-Date).AddHours(-10)
 $Work = {
     Start-Transcript C:\OEM\laps.log

@@ -10,6 +10,7 @@ import { WinHost } from '../../src/main/win/index.ts';
 import { newConn, type Conn } from '../../src/shared/types.ts';
 
 const PW = 'Anillo-Unico-1', B = 'DC=rivendell,DC=test', dc = `${os.hostname()}.rivendell.test`, win = new WinHost(); let failed = 0;
+const typedWho = { username: 'RIVENDELL\\administrator', password: PW };
 const host: Host = { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {}, win };
 const dir = (p: Partial<Conn>) => new Directory(newConn({ hosts: [dc], ...p }), host), ok = (v: unknown, what: string) => { if (!v) throw new Error(what); };
 const step = async (name: string, f: () => Promise<unknown>) => { const t = Date.now(); try { console.log(`ok   ${name} (${Date.now() - t} ms) ${(await f()) ?? ''}`); } catch (e) { failed++; console.log(`FAIL ${name}: ${e instanceof Error ? e.stack?.split('\n').slice(0, 6).join('\n     ') : String(e)}`); } };
@@ -21,13 +22,13 @@ async function main(): Promise<void> {
     let pkg = () => ''; const c = await LdapClient.connect({ host: dc, port: security === 'ldaps' ? 636 : 389, security, trust: async () => true });
     try { await c.bindSession(async (spn, seal, binding) => { const s = await win.session(spn, undefined, seal, binding); pkg = () => s.pkg; return s; }); const who = (await c.extended('1.3.6.1.4.1.4203.1.11.3'))?.toString(); ok(/RIVENDELL\\administrator/i.test(who ?? ''), `who: ${who}`); return `${who} ${pkg()}`; } finally { await c.unbind(); }
   });
-  await step('an account typed for Windows uses Kerberos', async () => {
-    const c = await LdapClient.connect({ host: dc, port: 389, security: 'sealed' }); let pkg = () => '';
-    try { await c.bindSession(async (spn, seal, binding) => { const s = await win.session(spn, { username: 'RIVENDELL\\administrator', password: PW }, seal, binding); pkg = () => s.pkg; return s; }); const n = (await c.all({ base: `CN=Schema,CN=Configuration,${B}`, attrs: ['*'] })).length; ok(n > 1500, String(n)); return `${pkg()} ${n}`; } finally { await c.unbind(); }
+  for (const security of ['sealed', 'ldaps'] as const) await step(`an account typed for Windows uses Kerberos with ${security}`, async () => {
+    const c = await LdapClient.connect({ host: dc, port: security === 'ldaps' ? 636 : 389, security, trust: async () => true }); let pkg = () => '';
+    try { await c.bindSession(async (spn, seal, binding) => { const s = await win.session(spn, typedWho, seal, binding); pkg = () => s.pkg; return s; }); const n = (await c.all({ base: `CN=Schema,CN=Configuration,${B}`, attrs: ['*'] })).length; ok(n > 1500 && pkg() === 'Kerberos', `${n} ${pkg()}`); return `${pkg()} ${n}`; } finally { await c.unbind(); }
   });
   await step('a wrong binding is refused, so the sign-in is really tied to the certificate', async () => {
     const c = await LdapClient.connect({ host: dc, port: 636, security: 'ldaps', trust: async () => true });
-    try { await c.bindSession((spn, seal) => win.session(spn, undefined, seal, Buffer.concat([Buffer.from('tls-server-end-point:'), Buffer.alloc(32, 7)]))); } catch (e) { ok(!/sign\/seal/.test(String(e)), String(e)); return String(e); } finally { c.destroy(); } throw new Error('it was accepted');
+    try { await c.bindSession((spn, seal) => win.session(spn, typedWho, seal, Buffer.concat([Buffer.from('tls-server-end-point:'), Buffer.alloc(32, 7)]))); } catch (e) { ok(!/sign\/seal/.test(String(e)), String(e)); return String(e); } finally { c.destroy(); } throw new Error('it was accepted');
   });
   await step('large answers and parallel work through the sealed session', async () => {
     await sealed.open(); const [a, b] = await Promise.all([sealed.all({ base: sealed.info.schema!, attrs: ['*'] }), session.open().then(() => session.all({ base: session.info.schema!, attrs: ['*'] }))]); ok(a.length > 1500 && a.length === b.length, `${a.length} and ${b.length}`);
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
     if (!b) { const has = execFileSync('powershell', ['-NoProfile', '-Command', '(Get-Command Get-LapsADPassword -ErrorAction SilentlyContinue).Name']).toString().trim(); if (has) throw new Error('nothing was stored'); return 'this Windows has no LAPS'; }
     for (const d of [session, typed]) { const l = await readLaps(b, x => d.decrypt(x)); ok(l.password.length > 10 && l.at && Math.abs(Date.now() - l.at) < 864e5, `${l.account} ${l.at}`); } return 'opened';
   });
+  if (failed) try { console.log(execFileSync('powershell', ['-NoProfile', '-Command', `auditpol /get /category:* /r | ConvertFrom-Csv | Select-Object -Property 'Subcategory','Inclusion Setting' | Where-Object 'Inclusion Setting' -ne 'No Auditing' | Format-Table -AutoSize; Import-Module ActiveDirectory; foreach ($Dn in '${B}', 'CN=Users,${B}', '${user}') { $Dn; (Get-Acl "AD:\\$Dn" -Audit).Audit | Format-Table IdentityReference, ActiveDirectoryRights, IsInherited, InheritanceType -AutoSize }; Get-WinEvent -LogName Security -MaxEvents 20000 | Group-Object Id | Sort-Object Count -Descending | Select-Object -First 40 Count, Name | Format-Table -AutoSize; foreach ($Id in 5136, 5137) { (Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = $Id } -MaxEvents 1 -ErrorAction SilentlyContinue).ToXml() }`], { maxBuffer: 1 << 24, stdio: ['ignore', 'pipe', 'inherit'] }).toString()); } catch (e) { console.log(String((e as { stdout?: Buffer }).stdout ?? e)); }
   await (await sealed.open()).delete(user); for (const d of [session, sealed, typed]) await d.close(); win.close(); console.log(failed ? `${failed} failed` : 'all passed'); setTimeout(() => process.exit(failed ? 1 : 0), 500);
 }
 void main().catch(e => { console.log('FAIL', e); process.exit(1); });

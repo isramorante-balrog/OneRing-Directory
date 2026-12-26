@@ -105,7 +105,7 @@ export interface WinSession extends SignIn { readonly pkg: string }
 /** The numbers of Windows, in words that say what to do. */
 const CODES: Record<string, string> = {
   '8009030c': 'Windows did not accept the sign-in: check the account', '8009030e': 'There is no Windows session that this domain accepts. Sign in to Windows with an account of the domain, or use a user name and password', '80090303': 'Windows does not know this server name in the domain. Use the full name of the controller, not its address', '80090311': 'Windows could not reach a domain controller to sign in', '80090322': 'The server is registered under another name. Use its full name', '80090346': 'The certificate of the connection does not match the sign-in',
-  '80090034': 'Your account is not one of those allowed to decrypt this password', '80070005': 'Your account is not one of those allowed to decrypt this password',
+  '80090034': 'Your account is not one of those allowed to decrypt this password', '80070005': 'Your account is not one of those allowed to decrypt this password', '8009002c': 'Your account is not one of those allowed to decrypt this password',
 };
 function readable(t: string): Error {
   const m = /^(SSPI|NCRYPT|LOGON) 0x([0-9a-f]{8})$/.exec(t); if (m) return new Error(CODES[m[2]!] ? `${CODES[m[2]!]} (${m[2]})` : (m[1] === 'NCRYPT' ? `This password could not be decrypted (${m[2]})` : `Windows answered ${m[2]}`));
