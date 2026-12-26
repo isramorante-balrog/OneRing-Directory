@@ -45,7 +45,7 @@ jobs:
       - run: npm run test:lab
         env: { LAB_USERS: 1500, LAB_AD: 127.0.0.5 }
       - name: What only Windows can do
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           for i in $(seq 60); do [ -f /tmp/shared/inside.log ] && break; sleep 10; done; sleep 2
           cat /tmp/shared/inside.log; grep -q '^all passed' /tmp/shared/inside.log
