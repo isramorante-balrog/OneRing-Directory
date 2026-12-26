@@ -2,12 +2,12 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Action, NewObject, PlanInfo } from '../../src/shared/types.ts';
-import { deletedControl } from '../../src/main/directory.ts';
+import { deletedControl, Directory } from '../../src/main/directory.ts';
 import { checkup, overview } from '../../src/main/health.ts';
 import { DEFS } from '../../src/main/reports/catalog.ts';
 import { reportList, runReport } from '../../src/main/reports/engine.ts';
 import { toFileTime } from '../../src/main/ad/values.ts';
-import { audit, dirs, eq, finish, GO, ok, OPTS, plans, R, S, sets, settings, step, throws, tmp } from './kit.ts';
+import { AD, audit, dirs, eq, finish, GO, host, ok, OPTS, plans, R, S, sets, settings, step, throws, tmp } from './kit.ts';
 
 const riv = dirs['riv']!, gon = dirs['gon']!, shire = dirs['shire']!, N = Number(process.env.LAB_USERS ?? 1500), run = Date.now().toString(36).slice(-5);
 const T = `OU=T${run},${R}`, P = `OU=People,${T}`, GR = `OU=Groups,${T}`;
@@ -21,6 +21,10 @@ const u = (n: string) => `CN=${n}${run},${P}`, g = (n: string) => `CN=${n}${run}
 await step('sign in: LDAPS, sealed NTLM and OpenLDAP', async () => {
   await Promise.all([riv.open(), gon.open(), shire.open()]);
   eq([riv.info.kind, riv.info.netbios, riv.info.dns, gon.info.kind, gon.info.base, shire.info.kind], ['ad', 'RIVENDELL', 'rivendell.test', 'ad', GO, 'ldap']);
+});
+await step('the first domain also answers sealed on 389 and with StartTLS', async () => {
+  for (const [security, username] of [['sealed', 'RIVENDELL\\administrator'], ['starttls', 'administrator@rivendell.test']] as const) { const d = new Directory({ ...riv.conn, id: security, security, username, port: 0 }, host); await d.open(); eq(d.info.netbios, 'RIVENDELL'); ok((await d.all({ base: R, filter: '(objectClass=*)', attrs: ['cn'] })).length > 100, security); await d.close(); }
+  return String(riv.root.str('dnsHostName'));
 });
 await step('OUs, groups and people are created', async () => {
   const ou = (name: string, at: string): NewObject => ({ kind: 'ou', conn: 'riv', ou: at, attrs: { ou: name } });
@@ -64,7 +68,7 @@ await step('a change made by someone else in between is not overwritten', async 
 await step('passwords: random, must change, never expires', async () => {
   const p = await act({ do: 'password', mode: 'random', mustChange: true, unlock: true }, [u('ana')]); const pw = plans.passwords(p.id)[0]![3]!; eq(pw.length, settings.passwordLength); await has('pwd-must-change', u('ana'));
   await act({ do: 'password', mode: 'same', password: 'Mellon-2026-x', mustChange: false, unlock: false }, [u('ana')]);
-  const { LdapClient } = await import('../../src/main/ldap/client.ts'); const c = await LdapClient.connect({ host: '10.77.0.2', port: 636, security: 'ldaps', trust: async () => true }); await c.bind(`ana${run}@rivendell.test`, 'Mellon-2026-x'); await c.unbind();
+  const { LdapClient } = await import('../../src/main/ldap/client.ts'); const c = await LdapClient.connect({ host: AD, port: 636, security: 'ldaps', trust: async () => true }); await c.bind(`ana${run}@rivendell.test`, 'Mellon-2026-x'); await c.unbind();
   await act({ do: 'neverExpires', on: true }, [u('ana')]); await has('pwd-never-expires', u('ana')); await act({ do: 'neverExpires', on: false }, [u('ana')]);
   const text = readFileSync(plans.info(p.id)!.manifest!, 'utf8') + readFileSync(path.join(tmp, 'audit.jsonl'), 'utf8') + plans.asLdif(p.id) + plans.asPwsh(p.id); ok(!text.includes(pw) && !text.includes('Mellon'), 'a password was written to disk');
 });

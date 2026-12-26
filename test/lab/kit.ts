@@ -8,12 +8,14 @@ import { Sets } from '../../src/main/sets.ts';
 import { DEFAULT_SETTINGS, newConn, type Conn, type RunOpts } from '../../src/shared/types.ts';
 
 export const PW = 'Anillo-Unico-1', R = 'DC=rivendell,DC=test', GO = 'DC=gondor,DC=test', S = 'dc=shire,dc=test';
+/** The first domain is Samba, or a real Windows Server when LAB_AD has its address. */
+export const AD = process.env.LAB_AD ?? '10.77.0.2';
 export const conns = {
-  riv: newConn({ id: 'riv', name: 'Rivendell', hosts: ['10.77.0.2'], security: 'ldaps', username: 'administrator@rivendell.test', password: PW, env: 'test' }),
+  riv: newConn({ id: 'riv', name: 'Rivendell', hosts: [AD], security: 'ldaps', username: 'administrator@rivendell.test', password: PW, env: 'test' }),
   gon: newConn({ id: 'gon', name: 'Gondor', hosts: ['10.77.0.3'], security: 'sealed', username: 'GONDOR\\administrator', password: PW, env: 'test' }),
   shire: newConn({ id: 'shire', name: 'Shire', hosts: ['127.0.0.1'], port: 3890, security: 'plain', username: 'cn=admin,dc=shire,dc=test', password: PW, env: 'dev' }),
 } satisfies Record<string, Conn>;
-const host: Host = { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {} };
+export const host: Host = { trusted: () => undefined, askTrust: async () => true, askPassword: async () => null, changed: () => {} };
 export const dirs = Object.fromEntries(Object.values(conns).map(c => [c.id, new Directory(c, host)])) as Record<string, Directory>;
 export const tmp = mkdtempSync(path.join(os.tmpdir(), 'onering-lab-'));
 export const audit = new Audit(path.join(tmp, 'audit.jsonl'));
