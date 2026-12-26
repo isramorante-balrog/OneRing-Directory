@@ -9,12 +9,14 @@
 | | |
 |---|---|
 | **Many domains** | Unlimited connections, open at the same time. Searches, reports and queries across all of them. Finds controllers through DNS and moves to the next one if one fails |
-| **Daily work** | Unlock, reset passwords, create, move, rename, offboard, groups, expiry dates, templates, recycle bin, LAPS and BitLocker keys |
+| **Daily work** | Unlock, reset passwords, create, move, rename, offboard, groups, expiry dates, templates, recycle bin, BitLocker keys and LAPS, on Windows also encrypted |
 | **Microsoft 365** | Entra ID users, groups, licenses, devices, administrators and audit log, with the same preview and undo |
+| **Windows session** | On Windows you sign in with Kerberos and the account you already opened, storing no passwords |
+| **Who changed what** | On Windows it reads the security log of every controller: author, date, computer, old and new value, with any tool |
 | **Delegation** | Give or remove permissions per folder, such as resetting passwords. Active Directory itself enforces them |
 | **Approvals** | One person prepares the change and another reviews it and applies it with their own account, through a shared folder and without a server |
 | **Large operations** | Select thousands of objects or import a CSV. See each value before and after, set the pace, pause, stop, retry and undo |
-| **Reports** | 236 built in, 46 of them for Microsoft 365, your own from any query, summary by column, scheduling, and Excel, CSV, JSON, HTML and PDF output |
+| **Reports** | 244 built in, 46 of them for Microsoft 365 and 8 only on Windows, your own from any query, summary by column, scheduling with email delivery, and Excel, CSV, JSON, HTML and PDF output |
 | **Audit** | Packs by standard or industry in one ZIP, with the SHA-256 of every file |
 | **Security** | Check for known Active Directory weaknesses, with a score, an explanation and the affected objects |
 | **Console** | LDAP filters with a builder, SQL, LDIF, and PowerShell with `-WhatIf` simulation on by default |
@@ -40,7 +42,7 @@ Every request is signed and an altered one is refused. The approver sees the pre
 
 ## Reports by standard and industry
 
-SOX 95, PCI DSS 4.0 83, ISO/IEC 27001:2022 95, FDA 21 CFR Part 11 54, HIPAA 40, GDPR 20, NIST 800-53 and CIS 121, banking 118, pharma 51, education 32. These include the ones for Microsoft 365, which appear once you add an organization. One report can be in several packs. The selection comes from the standards and from the reports that commercial products publish, not from inside knowledge of any company. **They support an audit; they do not certify compliance.**
+SOX 101, PCI DSS 4.0 90, ISO/IEC 27001:2022 101, FDA 21 CFR Part 11 58, HIPAA 45, GDPR 20, NIST 800-53 and CIS 129, banking 126, pharma 55, education 35. These include the ones for Microsoft 365, which appear once you add an organization, and the 8 that only exist on Windows. One report can be in several packs. The selection comes from the standards and from the reports that commercial products publish, not from inside knowledge of any company. **They support an audit; they do not certify compliance.**
 
 Sources: [ADManager Plus SOX reports](https://www.manageengine.com/products/ad-manager/windows-active-directory-sox-compliance-reports-list.html), [Lepide top 10 AD audit reports](https://www.lepide.com/whitepaper/top-10-ad-audit-reports.pdf), [Purple Knight indicators](https://semperis.com/purple-knight/security-indicators/), [PCI DSS 8](https://learn.microsoft.com/en-us/entra/standards/pci-requirement-8), [21 CFR Part 11](https://www.ecfr.gov/current/title-21/chapter-I/subchapter-A/part-11/) and [CNBV Annex 72](https://tenable.com/sc-dashboards/cnbv-user-and-access-management).
 
@@ -74,10 +76,9 @@ In a Linux container, against an in-memory LDAP server with 100,000 people on th
 - **Microsoft 365 has only been tested against a simulated service** built from the Microsoft Graph documentation, not against a real organization. Start read-only.
 - In Microsoft 365 it manages users, groups and licenses. Devices, applications and policies are view only. It does not manage mailboxes, Teams or SharePoint.
 - There is no self-service portal. Approvals take one approver and do not accept changes that carry passwords.
-- It asks for a user name and password. It does not use Kerberos or the current Windows session. The sealed mode on port 389 uses NTLMv2; if your domain blocks it, use LDAPS or StartTLS.
-- It shows what changed and when, not who did it outside the app: that is in the controllers' security log.
-- It does not send reports by email; it saves them to the folder you choose.
-- It does not decrypt encrypted Windows LAPS passwords.
+- The Windows session, encrypted LAPS and the *Who changed what* reports only work on Windows. On macOS and Linux you sign in with a user name and password, and the sealed mode uses NTLMv2.
+- *Who changed what* depends on auditing being on in the controllers and on how much their log keeps. The [runbook](docs/RUNBOOK.md#fase-12-funciones-de-windows) explains how to turn it on, and the report tells how far back each controller goes.
+- Sending with SMTP and with Microsoft 365 has been tested against simulated servers. Scheduled reports only run while the app is open or in the background and the vault is open.
 - What you run in PowerShell has no preview or undo and is not in the change log.
 
 ## Development

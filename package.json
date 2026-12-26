@@ -1,7 +1,7 @@
 {
   "name": "onering-directory",
   "productName": "OneRing Directory",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Free and open source Active Directory and LDAP administrator: bulk operations with preview and undo, audit reports, LDAP, SQL and PowerShell consoles.",
   "license": "MIT",
   "author": {

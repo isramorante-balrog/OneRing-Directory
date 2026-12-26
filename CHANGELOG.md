@@ -1,5 +1,25 @@
 # Cambios / Changelog
 
+## 1.2.0
+
+**Español**
+- **Entra con tu sesión de Windows.** Kerberos con la cuenta que ya abriste, por LDAPS, StartTLS o el puerto 389 sellado, sin guardar contraseñas. Los reportes programados también la usan.
+- **Quién cambió qué**, aunque no se haya hecho con esta app: 8 reportes que leen el registro de seguridad de todos los controladores. Cuentas, grupos, contraseñas, bloqueos y su origen, atributos con valor anterior y nuevo, directivas e inicios fallidos. En total son 244 reportes.
+- **Historial con autor** en la ficha de cada objeto.
+- **Windows LAPS cifrado**: contraseña actual, anteriores y la de recuperación de los controladores.
+- **Reportes programados por correo**, con un servidor SMTP o con Microsoft 365. Adjuntos o solo el resumen, y puedes pedir que no lleguen si no hay nada que reportar.
+- Probado en Windows Server 2022 y 2025 reales, en máquinas virtuales. El correo se probó contra servidores simulados.
+- La sesión de Windows, LAPS cifrado y quién cambió qué solo funcionan en Windows. Quién cambió qué necesita la auditoría encendida; la fase 12 del runbook explica cómo.
+
+**English**
+- **Sign in with your Windows session.** Kerberos with the account you already opened, over LDAPS, StartTLS or sealed port 389, storing no passwords. Scheduled reports use it too.
+- **Who changed what**, even when it was not done with this app: 8 reports that read the security log of every controller. Accounts, groups, passwords, lockouts and where they come from, attributes with old and new value, policies and failed sign-ins. There are now 244 reports.
+- **History with its author** in the record of each object.
+- **Encrypted Windows LAPS**: current password, previous ones and the recovery one of the controllers.
+- **Scheduled reports by email**, with an SMTP server or with Microsoft 365. Attached or just the summary, and you can ask for silence when there is nothing to report.
+- Tested on real Windows Server 2022 and 2025, in virtual machines. Email was tested against simulated servers.
+- The Windows session, encrypted LAPS and who changed what only work on Windows. Who changed what needs auditing to be on; phase 12 of the runbook explains how.
+
 ## 1.1.0
 
 **Español**

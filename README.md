@@ -9,12 +9,14 @@
 | | |
 |---|---|
 | **Varios dominios** | Conexiones sin límite, abiertas al mismo tiempo. Búsquedas, reportes y consultas sobre todas a la vez. Encuentra los controladores por DNS y pasa al siguiente si uno falla |
-| **Trabajo diario** | Desbloquear, restablecer contraseñas, crear, mover, renombrar, dar de baja, grupos, vencimientos, plantillas, papelera, LAPS y claves de BitLocker |
+| **Trabajo diario** | Desbloquear, restablecer contraseñas, crear, mover, renombrar, dar de baja, grupos, vencimientos, plantillas, papelera, claves de BitLocker y LAPS, también cifrado en Windows |
 | **Microsoft 365** | Usuarios, grupos, licencias, dispositivos, administradores y auditoría de Entra ID, con la misma vista previa y el mismo deshacer |
+| **Sesión de Windows** | En Windows entras con Kerberos y la cuenta que ya abriste, sin guardar contraseñas |
+| **Quién cambió qué** | En Windows lee el registro de seguridad de todos los controladores: autor, fecha, equipo, valor anterior y nuevo, con cualquier herramienta |
 | **Delegación** | Da o quita permisos por carpeta, como restablecer contraseñas. Los hace cumplir el propio Active Directory |
 | **Aprobaciones** | Una persona prepara el cambio y otra lo revisa y lo aplica con su cuenta, por una carpeta compartida y sin servidor |
 | **Operaciones grandes** | Selecciona miles de objetos o importa un CSV. Ves cada valor antes y después, eliges el ritmo, pausas, detienes, reintentas y deshaces |
-| **Reportes** | 236 predeterminados, 46 de ellos de Microsoft 365, los tuyos a partir de una consulta, resumen por columna, programación y salida en Excel, CSV, JSON, HTML y PDF |
+| **Reportes** | 244 predeterminados, 46 de ellos de Microsoft 365 y 8 solo en Windows, los tuyos a partir de una consulta, resumen por columna, programación con envío por correo y salida en Excel, CSV, JSON, HTML y PDF |
 | **Auditoría** | Paquetes por norma o industria en un ZIP, con la huella SHA-256 de cada archivo |
 | **Seguridad** | Revisión de debilidades conocidas de Active Directory, con calificación, explicación y objetos afectados |
 | **Consola** | Filtros LDAP con ayuda para armarlos, SQL, LDIF y PowerShell con simulación `-WhatIf` activada |
@@ -44,13 +46,13 @@ Cada solicitud va firmada y una alterada se rechaza. Quien aprueba ve la vista p
 
 | Paquete | Reportes | Paquete | Reportes |
 |---|---|---|---|
-| SOX | 95 | RGPD y protección de datos | 20 |
-| PCI DSS 4.0 | 83 | NIST 800-53 y CIS | 121 |
-| ISO/IEC 27001:2022 | 95 | Banca y servicios financieros | 118 |
-| FDA 21 CFR Parte 11 (GxP) | 54 | Farmacéutica | 51 |
-| HIPAA | 40 | Educación | 32 |
+| SOX | 101 | RGPD y protección de datos | 20 |
+| PCI DSS 4.0 | 90 | NIST 800-53 y CIS | 129 |
+| ISO/IEC 27001:2022 | 101 | Banca y servicios financieros | 126 |
+| FDA 21 CFR Parte 11 (GxP) | 58 | Farmacéutica | 55 |
+| HIPAA | 45 | Educación | 35 |
 
-Las cifras incluyen los de Microsoft 365, que aparecen al agregar una organización. Un mismo reporte puede estar en varios paquetes. La selección parte de las normas y de los reportes que publican los productos del mercado, no de información interna de ninguna empresa. **Son evidencia de apoyo para una auditoría, no una certificación de cumplimiento.**
+Las cifras incluyen los de Microsoft 365, que aparecen al agregar una organización, y los 8 que solo existen en Windows. Un mismo reporte puede estar en varios paquetes. La selección parte de las normas y de los reportes que publican los productos del mercado, no de información interna de ninguna empresa. **Son evidencia de apoyo para una auditoría, no una certificación de cumplimiento.**
 
 Fuentes: [reportes SOX de ADManager Plus](https://www.manageengine.com/products/ad-manager/windows-active-directory-sox-compliance-reports-list.html), [los 10 reportes de auditoría de Lepide](https://www.lepide.com/whitepaper/top-10-ad-audit-reports.pdf), [indicadores de Purple Knight](https://semperis.com/purple-knight/security-indicators/), [PCI DSS 8](https://learn.microsoft.com/en-us/entra/standards/pci-requirement-8), [21 CFR Parte 11](https://www.ecfr.gov/current/title-21/chapter-I/subchapter-A/part-11/) y [Anexo 72 de la CNBV](https://tenable.com/sc-dashboards/cnbv-user-and-access-management).
 
@@ -112,10 +114,9 @@ Contra un controlador Samba AD, crear 2,260 usuarios con contraseña tomó unos 
 - **Microsoft 365 se ha probado solo contra un servicio simulado** hecho a partir de la documentación de Microsoft Graph, no contra una organización real. Empieza en solo lectura.
 - De Microsoft 365 administra usuarios, grupos y licencias. Dispositivos, aplicaciones y directivas son solo de consulta. No administra buzones, Teams ni SharePoint.
 - No tiene portal de autoservicio. Las aprobaciones son de una sola persona y no aceptan cambios que lleven contraseñas.
-- Pide usuario y contraseña. No usa Kerberos ni la sesión actual de Windows. El modo sellado en el puerto 389 usa NTLMv2; si tu dominio lo bloquea, usa LDAPS o StartTLS.
-- Muestra qué cambió y cuándo, no quién lo hizo fuera de la app: eso está en el registro de seguridad de los controladores.
-- No envía reportes por correo; los guarda en la carpeta que elijas.
-- No descifra contraseñas de Windows LAPS cifradas.
+- La sesión de Windows, LAPS cifrado y los reportes *Quién cambió qué* solo funcionan en Windows. En macOS y Linux se entra con usuario y contraseña, y el modo sellado usa NTLMv2.
+- *Quién cambió qué* depende de que los controladores tengan encendida la auditoría y de cuánto guarda su registro. El [runbook](docs/RUNBOOK.md#fase-12-funciones-de-windows) explica cómo encenderla, y el reporte avisa hasta qué fecha llega cada controlador.
+- El envío con SMTP y con Microsoft 365 se ha probado contra servidores simulados. Los reportes programados corren solo con la app abierta o en segundo plano y la bóveda abierta.
 - Lo que ejecutas en PowerShell no pasa por la vista previa, no se puede deshacer y no queda en la bitácora.
 
 ## Desarrollo
@@ -125,7 +126,7 @@ npm ci                # dependencias
 npm start             # compilar y abrir
 npm run check         # tipos, estilo y pruebas unitarias
 npm run test:browser  # la interfaz dentro de Chrome, contra un directorio de prueba
-npm run test:cloud    # Microsoft 365 y aprobaciones, contra un servicio simulado
+npm run test:cloud    # Microsoft 365, aprobaciones y correo, contra un servicio simulado
 npm run dist          # instaladores en release/
 ```
 

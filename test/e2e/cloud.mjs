@@ -34,6 +34,18 @@ await step('users and groups are created in the cloud', async () => {
 });
 await step('cloud reports are in the library', async () => { await page.locator('.rephead button', { hasText: 'Reports' }).click(); await shot(page, 'cloudreports'); await page.locator('.reports button', { hasText: 'Administrators without a second factor' }).first().click(); await row(page, 'Ana Ruiz').waitFor(); });
 const change = async title => { await page.keyboard.press('Control+k'); await page.locator('.palette input').fill('Persona 7'); await page.locator('.palette button', { hasText: /^p7/ }).first().click(); await page.locator('.objpane .form label', { hasText: 'Email' }).locator('input').fill(title); await page.locator('.savebar .primary').click(); };
+await step('a scheduled report is set up on screen and arrives by email', async () => {
+  const post = spawn(process.execPath, ['--import', 'tsx', path.join(import.meta.dirname, '../smtp.ts')], { stdio: ['ignore', 'pipe', 'inherit'] }), lines = []; let got = () => {}; post.stdout.on('data', d => { lines.push(...String(d).trim().split('\n')); got(); });
+  try {
+    while (!lines.length) await new Promise(ok => { got = ok; }); const field = t => page.locator('.dialog label, .dialog .field', { hasText: t }).locator('input').first();
+    await page.locator('[aria-label="Settings"]').first().click(); await page.locator('.dialog nav button', { hasText: 'Email' }).click(); await page.locator('.dialog button', { hasText: 'SMTP server' }).click(); await page.locator('.dialog button', { hasText: 'Unencrypted' }).click();
+    await field('Port').fill(lines[0]); await field('Send from').fill('reports@demo.test'); await page.locator('.dialog input[placeholder="smtp.empresa.com"]').fill('127.0.0.1'); await page.locator('.dialog .row .primary').click(); await page.locator('.dialog [aria-label="Address for the test"]').fill('ana@demo.test'); await shot(page, 'mail'); await page.locator('.dialog button', { hasText: 'Send test' }).click(); while (lines.length < 2) await new Promise(ok => { got = ok; });
+    await page.keyboard.press('Escape'); await rail(page, 'Scheduled'); await page.locator('.page .primary').first().click(); await page.locator('.dialog input').first().fill('Monthly review');
+    await page.locator('.dialog select[aria-label="Add report"]').selectOption({ label: 'People' }); const demoPick = page.locator('.dialog .scopelist button', { hasText: 'Demo' }).first(); if (await demoPick.getAttribute('aria-checked') !== 'true') await demoPick.click();
+    await page.locator('.dialog input[placeholder="auditoria@empresa.com"]').fill('ana@demo.test, beto@demo.test'); await shot(page, 'schedule'); await page.locator('.dialog footer .primary').click(); await page.locator('.dialog').waitFor({ state: 'detached' });
+    await page.locator('.rows [aria-label="Run now"]').click(); while (lines.length < 3) await new Promise(ok => { got = ok; }); const m = JSON.parse(lines[2]); if (m.to.length !== 2 || !/filename="Monthly_review.*xlsx"/.test(m.raw)) throw new Error(JSON.stringify(m).slice(0, 400));
+  } finally { post.kill(); }
+});
 await step('a change on a protected directory can only be requested', async () => {
   await change('finance@demo.test'); await page.locator('.dialog.full button', { hasText: 'Ask for approval' }).waitFor(); if (await page.locator('.dialog.full footer button', { hasText: 'Apply' }).count()) throw new Error('it can be applied without approval');
   await page.locator('.runbox input').first().fill('CHG-2041'); await shot(page, 'ask'); await page.locator('.dialog.full button', { hasText: 'Ask for approval' }).click(); await page.locator('.dialog.full').waitFor({ state: 'detached' });

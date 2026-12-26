@@ -32,7 +32,7 @@ sudo test/lab/lab.sh down
 
 ## Windows Server
 
-The *Windows Server* workflow installs Windows Server 2022 and 2025 in virtual machines, turns them into domain controllers and runs the lab against them. It starts when the engine changes, on the first of each month, or by hand, and takes up to an hour. To use your own test domain, never a real one, set `LAB_AD` to the address of a controller of `rivendell.test` prepared like `test/windows` does.
+The *Windows Server* workflow installs Windows Server 2022 and 2025 in virtual machines, turns them into domain controllers and runs the lab against them. Then `test/windows/inside.ts` runs inside each one, to try what only Windows can do: the Windows session, the security log and encrypted LAPS. It starts when the engine changes, on the first of each month, or by hand, and takes up to an hour. To use your own test domain, never a real one, set `LAB_AD` to the address of a controller of `rivendell.test` prepared like `test/windows` does.
 
 ## Microsoft 365
 

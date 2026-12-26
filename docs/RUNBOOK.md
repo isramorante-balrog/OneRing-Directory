@@ -15,11 +15,13 @@ Todos los comandos son para **PowerShell 7 (`pwsh`)** y funcionan en Windows, ma
 | [9](#fase-9-delegar-control) | Delegar control de una carpeta | **Sí, permisos del directorio** |
 | [10](#fase-10-aprobaciones) | Aprobaciones entre dos personas | **Sí, al aprobar** |
 | [11](#fase-11-microsoft-365-y-entra-id) | Microsoft 365 y Entra ID | **Sí, tu organización** |
-| [12](#fase-12-preparar-y-comprobar-el-código) | Preparar y comprobar el código | No |
-| [13](#fase-13-publicar-una-versión) | Publicar una versión | **Sí** |
-| [14](#fase-14-retirar-una-versión) | Retirar una versión | **Sí, borra** |
+| [12](#fase-12-funciones-de-windows) | Sesión de Windows, LAPS cifrado y auditoría | **Sí, si enciendes la auditoría** |
+| [13](#fase-13-reportes-por-correo) | Reportes por correo | **Sí, envía correos** |
+| [14](#fase-14-preparar-y-comprobar-el-código) | Preparar y comprobar el código | No |
+| [15](#fase-15-publicar-una-versión) | Publicar una versión | **Sí** |
+| [16](#fase-16-retirar-una-versión) | Retirar una versión | **Sí, borra** |
 
-Para usar la aplicación bastan las fases 1 a 8, y las 9 a 11 si usas esas funciones. El motor se prueba contra Windows Server 2022 y 2025, Samba AD y OpenLDAP; aun así, haz las fases 2 a 5 primero en un dominio de pruebas. Microsoft 365 se ha probado solo contra un servicio simulado.
+Para usar la aplicación bastan las fases 1 a 8, y las 9 a 13 si usas esas funciones. El motor se prueba contra Windows Server 2022 y 2025, Samba AD y OpenLDAP; aun así, haz las fases 2 a 5 primero en un dominio de pruebas. Microsoft 365 se ha probado solo contra un servicio simulado.
 
 ## Fase 1. Descargar, verificar e instalar
 
@@ -37,7 +39,7 @@ Resultado esperado: `✓ Logged in to github.com account <tu usuario>`. Si no ap
 
 ```powershell
 $Repo   = 'isramorante-balrog/OneRing-Directory'
-$Tag    = 'v1.1.0'
+$Tag    = 'v1.2.0'
 $Folder = Join-Path $HOME 'Downloads' "onering-directory-$Tag"
 New-Item -ItemType Directory -Path $Folder -Force | Out-Null
 gh release download $Tag --repo $Repo --pattern '*win-x64.exe' --pattern 'SHA256SUMS.txt' --dir $Folder
@@ -97,7 +99,7 @@ foreach ($Port in 636, 389) {
 |---|---|
 | `$Domain` | Dominio DNS |
 | `$DC` | Un controlador de ese dominio |
-| `$Port` | 636 es LDAPS; 389 es StartTLS o NTLM sellado |
+| `$Port` | 636 es LDAPS; 389 es StartTLS o sellado |
 
 Resultado esperado: al menos una IP y `Open = True` en el puerto que usarás.
 
@@ -140,6 +142,7 @@ En *Conexiones*, *Agregar*:
 | Servidores | Opcional. Varios separados por coma; si uno falla, sigue el otro |
 | Entorno | *Producción* avisa en cada operación |
 | Seguridad | LDAPS (636) o StartTLS (389). *NTLM sellado* si no hay certificados |
+| Entrar con | Usuario y contraseña, o en Windows tu sesión (fase 12) |
 | Usuario | `admin@empresa.local`, `EMPRESA\admin` o un DN |
 | Solo lectura | **Actívalo la primera vez** |
 
@@ -332,7 +335,7 @@ $Bad = $Manifest.files | Where-Object { (Get-FileHash -LiteralPath (Join-Path $T
 > **STOP & VERIFY:** confirma `Altered = 0` y `Errors = 0` antes de entregar el paquete. `Errors` cuenta reportes que no se pudieron leer, por ejemplo por permisos.
 
 3. En *Bitácora*, pulsa *Verificar integridad* y luego *Exportar*. Guarda esa copia en un lugar que tú no administres; la bitácora vive en tu equipo.
-4. Para repetirlo solo, usa *Programar*. Corre con la app abierta o en segundo plano y la bóveda abierta. Si el equipo estaba apagado, corre al volver a abrir.
+4. Para repetirlo solo, usa *Programar*. Puede mandarlo por correo (fase 13). Corre con la app abierta o en segundo plano y la bóveda abierta. Si el equipo estaba apagado, corre al volver a abrir.
 
 ## Fase 7. Consola de PowerShell
 
@@ -587,9 +590,218 @@ Resultado esperado: sin salida. Microsoft lo conserva 30 días entre las aplicac
 
 Referencias: [permisos de Microsoft Graph](https://learn.microsoft.com/en-us/graph/permissions-reference), [crear una aplicación](https://learn.microsoft.com/en-us/graph/api/application-post-applications), [consentimiento delegado](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-post) y [permisos de aplicación](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-approleassignedto).
 
-## Fase 12. Preparar y comprobar el código
+## Fase 12. Funciones de Windows
 
-**12.1 Preparar**
+Solo cuando la app corre en Windows. Los pasos con `Invoke-Command` o `Get-ADDomainController` necesitan permisos de administrador del dominio y el módulo ActiveDirectory.
+
+**12.1 Entrar con tu sesión de Windows**
+
+```powershell
+$DC = 'dc01.empresa.local'
+whoami /upn
+klist get "ldap/$DC"
+```
+
+| Parámetro | Significado |
+|---|---|
+| `/upn` | Muestra la cuenta del dominio que abrió Windows |
+| `get "ldap/$DC"` | Pide un boleto de Kerberos para ese controlador, por su nombre completo |
+
+Resultado esperado: tu cuenta y un boleto cuyo `Server` empieza con `ldap/dc01.empresa.local`.
+
+> **STOP & VERIFY:** confirma que `whoami /upn` es la cuenta con la que quieres administrar y que `klist` muestra el boleto antes de cambiar la conexión. Si `klist` falla, el dominio no reconoce ese nombre o esa cuenta.
+
+En *Conexiones*, abre el dominio, elige *Entrar con*, *Mi sesión de Windows*, y pulsa *Probar conexión*. Resultado esperado: *Conexión correcta* con esa misma cuenta. Los servidores van por nombre completo, no por IP. Para usar otra cuenta, extrae el `.zip` de Windows en una carpeta que esa cuenta pueda leer y abre la app con ella:
+
+```powershell
+runas /user:EMPRESA\admin '"C:\Herramientas\OneRing Directory\OneRing Directory.exe"'
+```
+
+`/user` es la cuenta. Resultado esperado: pide su contraseña y abre la app con una bóveda propia de esa cuenta. Solo puede haber una copia abierta por cuenta.
+
+**12.2 Leer una contraseña de Windows LAPS cifrada**
+
+Abre el equipo y pulsa *Ver contraseña LAPS*. Resultado esperado: la contraseña actual, su fecha y las anteriores si el dominio las guarda. Cada consulta queda en la bitácora. Si dice que tu cuenta no puede descifrarla, no estás en el grupo que definió la directiva de LAPS (por defecto, *Administradores del dominio*).
+
+**12.3 Ensayo: ver qué audita hoy cada controlador**
+
+Los reportes *Quién cambió qué* leen el registro de seguridad de cada controlador, que solo contiene lo que la auditoría le pide guardar. Este paso no cambia nada. Los identificadores sirven en cualquier idioma.
+
+```powershell
+$Audit = [ordered]@{
+    'Cuentas de usuario'      = '{0CCE9235-69AE-11D9-BED3-505054503030}'
+    'Cuentas de equipo'       = '{0CCE9236-69AE-11D9-BED3-505054503030}'
+    'Grupos de seguridad'     = '{0CCE9237-69AE-11D9-BED3-505054503030}'
+    'Cambios del directorio'  = '{0CCE923C-69AE-11D9-BED3-505054503030}'
+    'Autenticación Kerberos'  = '{0CCE9242-69AE-11D9-BED3-505054503030}'
+    'Inicio de sesión'        = '{0CCE9215-69AE-11D9-BED3-505054503030}'
+}
+$Controllers = (Get-ADDomainController -Filter *).HostName
+$Before = foreach ($Server in $Controllers) {
+    Invoke-Command -ComputerName $Server -ArgumentList $Audit -ScriptBlock {
+        param($Audit)
+        $Log = Get-WinEvent -ListLog Security
+        foreach ($Name in $Audit.Keys) {
+            $Row = auditpol /get "/subcategory:$($Audit[$Name])" /r | Where-Object { $_ } | ConvertFrom-Csv
+            [pscustomobject]@{ Controlador = $env:COMPUTERNAME; Auditoria = $Name; Estado = @($Row.PSObject.Properties)[4].Value; RegistroMB = [int]($Log.MaximumSizeInBytes / 1MB) }
+        }
+    }
+}
+$Before | Format-Table Controlador, Auditoria, Estado, RegistroMB
+```
+
+| Parámetro | Significado |
+|---|---|
+| `-ComputerName` | Controlador donde se consulta |
+| `-ArgumentList` | Envía la lista de auditorías al controlador |
+| `/subcategory` | Subcategoría de auditoría, por identificador |
+| `/r` | Responde en CSV |
+
+```text
+Controlador Auditoria              Estado               RegistroMB
+----------- ---------              ------               ----------
+DC01        Cuentas de usuario     Success                     128
+DC01        Cambios del directorio No Auditing                 128
+```
+
+> **STOP & VERIFY:** confirma que aparecen todos tus controladores y guarda `$Before | Export-Csv ./auditoria-antes.csv` antes de seguir: es lo que necesitas para volver atrás.
+
+**12.4 Encender la auditoría en un controlador**
+
+Empieza por uno. En producción, lo correcto es ponerlo después en la directiva de grupo de los controladores (*Configuración de directiva de auditoría avanzada*), porque una directiva puede sobrescribir este cambio.
+
+```powershell
+$Server = $Controllers[0]
+Invoke-Command -ComputerName $Server -ArgumentList $Audit -ScriptBlock {
+    param($Audit)
+    foreach ($Id in $Audit.Values) { auditpol /set "/subcategory:$Id" /success:enable /failure:enable }
+}
+```
+
+`/success:enable` guarda lo que se logró y `/failure:enable` lo que falló. Resultado esperado: seis veces *The command was successfully executed*.
+
+> **STOP & VERIFY:** repite 12.3 y confirma que `$Server` muestra *Success and Failure* en las seis y que `RegistroMB` alcanza para tu volumen antes de repetirlo en los demás. Un registro lleno borra primero lo más antiguo; la app avisa hasta qué fecha llega.
+
+**12.5 Pedir que se guarden los cambios de cada atributo**
+
+Sin esto verás quién cambió cuentas y grupos, pero no el valor anterior y el nuevo de cada atributo. Primero solo se prepara y se muestra:
+
+```powershell
+$Root = "AD:\$((Get-ADDomain).DistinguishedName)"
+$Acl  = Get-Acl -Path $Root -Audit
+$Rule = [DirectoryServices.ActiveDirectoryAuditRule]::new(
+    [Security.Principal.SecurityIdentifier]'S-1-1-0',
+    'CreateChild, DeleteChild, Delete, DeleteTree, WriteProperty, WriteDacl, WriteOwner',
+    'Success', [DirectoryServices.ActiveDirectorySecurityInheritance]::All)
+$Acl.AddAuditRule($Rule)
+$Acl.Sddl.Length; $Rule | Format-List IdentityReference, ActiveDirectoryRights, AuditFlags
+```
+
+| Parámetro | Significado |
+|---|---|
+| `-Audit` | Trae también las reglas de auditoría |
+| `'S-1-1-0'` | *Todos*: se registra a cualquiera que haga el cambio |
+| `'Success'` | Solo lo que sí se aplicó |
+
+> **STOP & VERIFY:** confirma que `$Root` es tu dominio y que la regla dice `Success` antes de aplicarla. No da ni quita permisos: solo registra.
+
+```powershell
+Set-Acl -Path $Root -AclObject $Acl
+```
+
+Resultado esperado: sin salida.
+
+**12.6 Comprobar**
+
+Cambia el puesto de una cuenta de prueba con cualquier herramienta y ejecuta *Quién cambió cada atributo* con 1 día. Resultado esperado: una fila con tu cuenta y `title: Anterior → Nuevo`. Quien lee necesita estar en *Lectores del registro de eventos* (`S-1-5-32-573`) o ser administrador, y el firewall de los controladores debe permitir la administración remota del registro de eventos.
+
+**12.7 Volver atrás**
+
+> **STOP & VERIFY:** confirma que `auditoria-antes.csv` tiene el estado anterior de `$Server` antes de apagar algo. Quizá otra herramienta, como un SIEM, usa esas auditorías.
+
+```powershell
+$Acl = Get-Acl -Path $Root -Audit
+$Acl.RemoveAuditRuleSpecific($Rule)
+Set-Acl -Path $Root -AclObject $Acl
+```
+
+Para cada subcategoría que antes estaba apagada, en `$Server`: `auditpol /set "/subcategory:<identificador>" /success:disable /failure:disable`.
+
+Referencias: [qué auditar en los controladores](https://learn.microsoft.com/en-us/defender-for-identity/deploy/configure-windows-event-collection).
+
+## Fase 13. Reportes por correo
+
+**13.1 Comprobar el servidor SMTP**
+
+```powershell
+$Smtp = 'smtp.empresa.com'; $Port = 587
+$Tcp  = [Net.Sockets.TcpClient]::new($Smtp, $Port)
+$Read = [IO.StreamReader]::new($Tcp.GetStream()); $Write = [IO.StreamWriter]::new($Tcp.GetStream()); $Write.AutoFlush = $true; $Write.NewLine = "`r`n"
+$Read.ReadLine(); $Write.WriteLine('EHLO onering')
+do { $Line = $Read.ReadLine(); $Line } while ($Line -like '250-*')
+$Write.WriteLine('QUIT'); $Tcp.Dispose()
+```
+
+| Variable | Significado |
+|---|---|
+| `$Smtp` | Servidor de salida |
+| `$Port` | 587 para STARTTLS. En el 465 este comando no responde, porque cifra desde el inicio |
+
+```text
+220 smtp.empresa.com ESMTP
+250-smtp.empresa.com
+250-STARTTLS
+250 SIZE 36700160
+```
+
+> **STOP & VERIFY:** confirma que aparece `STARTTLS` antes de escribir una contraseña en la app. `SIZE` es el mayor mensaje que acepta, en bytes.
+
+**13.2 O enviar con Microsoft 365**
+
+Microsoft está retirando el usuario y contraseña de SMTP en Exchange Online ([calendario](https://techcommunity.microsoft.com/blog/Exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835)), así que con Microsoft 365 conviene esta opción. Usa la organización de la fase 11 con un permiso más. Con las sesiones de 11.1 y la función de 11.2:
+
+```powershell
+$AppId = '<Identificador de aplicación>'
+$Sp    = Invoke-MgGraphRequest -Method GET -Uri "/v1.0/servicePrincipals(appId='$AppId')?`$select=id,displayName" -OutputType PSObject
+$Graph = Invoke-MgGraphRequest -Method GET -Uri "/v1.0/servicePrincipals(appId='00000003-0000-0000-c000-000000000000')?`$select=id" -OutputType PSObject
+$Grant = (Invoke-MgGraphRequest -Method GET -Uri "/v1.0/servicePrincipals/$($Sp.id)/oauth2PermissionGrants" -OutputType PSObject).value | Where-Object resourceId -eq $Graph.id
+[pscustomobject]@{ App = $Sp.displayName; Grant = $Grant.id; Scope = $Grant.scope } | Format-List
+```
+
+> **STOP & VERIFY:** confirma que `App` es *OneRing Directory* y que `Scope` es la lista que ya tenías antes de agregarle el permiso.
+
+```powershell
+$Body = @{ scope = "$($Grant.scope) Mail.Send".Trim() } | ConvertTo-Json
+Invoke-MgGraphRequest -Method PATCH -Uri "/v1.0/oauth2PermissionGrants/$($Grant.id)" -Body $Body -ContentType 'application/json'
+```
+
+Resultado esperado: sin salida. En la app, vuelve a entrar en la organización para que tome el permiso. Una organización conectada *Como aplicación* necesita `Mail.Send` como permiso de aplicación, que permite enviar desde **cualquier** buzón: limítalo a uno con [RBAC para aplicaciones de Exchange](https://learn.microsoft.com/Exchange/permissions-exo/application-rbac).
+
+**13.3 Configurar y probar**
+
+En *Ajustes*, *Correo*, elige *Servidor SMTP* o *Microsoft 365*, guarda y pulsa *Enviar prueba* a tu propia dirección. Resultado esperado: *Prueba enviada* y un mensaje titulado *Prueba de OneRing Directory*.
+
+> **STOP & VERIFY:** confirma que la prueba llegó, y no a correo no deseado, antes de programar envíos a otras personas.
+
+**13.4 Programar el envío**
+
+En *Programados*, escribe los destinatarios. Con carpeta, puedes mandar solo el resumen y dejar ahí los archivos; sin carpeta, van adjuntos. Los reportes llevan datos personales: envíalos solo a quien deba verlos. Pulsa *Ejecutar ahora* y revisa el correo. El `manifest.json` adjunto trae las huellas de la fase 6:
+
+```json
+{
+  "tool": "OneRing Directory",
+  "title": "Revisión mensual",
+  "reports": [{ "id": "who-groups", "title": "Quién cambió grupos (30 días)", "rows": 12, "note": null }],
+  "errors": [],
+  "files": [{ "name": "Revision_mensual.xlsx", "bytes": 18230, "sha256": "9f2c…" }]
+}
+```
+
+Si el correo falla, los archivos de la carpeta se conservan y la programación muestra el motivo.
+
+## Fase 14. Preparar y comprobar el código
+
+**14.1 Preparar**
 
 ```powershell
 git clone https://github.com/isramorante-balrog/OneRing-Directory.git
@@ -605,7 +817,7 @@ $env:ORD_DATA_DIR = Join-Path ([IO.Path]::GetTempPath()) 'ord-dev'
 npm start
 ```
 
-**12.2 Comprobar**
+**14.2 Comprobar**
 
 ```powershell
 npm run check
@@ -617,11 +829,11 @@ npm run test:cloud   # Microsoft 365 y aprobaciones, contra un servicio simulado
 $LASTEXITCODE
 ```
 
-Resultado esperado: `Test Files 6 passed`, `Tests 37 passed`, diez líneas `ok` en cada prueba de la interfaz, ninguna `FAIL`, y `0` las tres veces. El laboratorio con dominios reales está en [CONTRIBUTING.md](../CONTRIBUTING.md).
+Resultado esperado: `Test Files 9 passed`, 46 pruebas aprobadas y una omitida, líneas `ok` en cada prueba de la interfaz, ninguna `FAIL`, y `0` las tres veces. El laboratorio con dominios reales está en [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 > **STOP & VERIFY:** confirma que los tres `$LASTEXITCODE` son `0` antes de empaquetar.
 
-**12.3 Empaquetar en tu equipo**
+**14.3 Empaquetar en tu equipo**
 
 ```powershell
 npm run dist
@@ -631,7 +843,7 @@ npm run test:packaged -- $Exe.FullName
 
 `npm run dist` usa `--publish never`, así que nunca sube nada. En Linux el ejecutable es `release/linux-unpacked/onering-directory`. Resultado esperado: cuatro líneas `ok`.
 
-**12.4 Ensayo en los tres sistemas**
+**14.4 Ensayo en los tres sistemas**
 
 ```powershell
 $Repo = 'isramorante-balrog/OneRing-Directory'
@@ -649,14 +861,14 @@ gh run watch $RunId --repo $Repo --exit-status
 
 Resultado esperado: `windows`, `linux` y `macos` en verde, y los dos `publish` omitidos.
 
-## Fase 13. Publicar una versión
+## Fase 15. Publicar una versión
 
-**13.1 Notas y número de versión**
+**15.1 Notas y número de versión**
 
-Agrega a `CHANGELOG.md` una sección `## 1.1.1`; de ahí salen las notas de la versión. Sin ella, la publicación se detiene. Compruébalo con `node scripts/release-notes.mjs 1.1.1`, que debe mostrar ese texto.
+Agrega a `CHANGELOG.md` una sección `## 1.2.1`; de ahí salen las notas de la versión. Sin ella, la publicación se detiene. Compruébalo con `node scripts/release-notes.mjs 1.2.1`, que debe mostrar ese texto.
 
 ```powershell
-$Version = '1.1.1'
+$Version = '1.2.1'
 npm version $Version --no-git-tag-version
 git add package.json package-lock.json CHANGELOG.md
 git commit -m "Version $Version"
@@ -667,7 +879,7 @@ git push origin main
 
 > **STOP & VERIFY:** confirma que el flujo *CI* de ese commit está en verde (`gh run list --repo $Repo --limit 3`) y que `$Version` coincide con `package.json` antes de crear la etiqueta.
 
-**13.2 Publicar**
+**15.2 Publicar**
 
 ```powershell
 git tag "v$Version"
@@ -676,7 +888,7 @@ git push origin "v$Version"
 
 También puedes hacerlo desde la web: *Releases*, *Draft a new release*, escribe la etiqueta y pulsa *Publish release*. En ambos casos GitHub tarda unos 10 minutos en construir, probar y adjuntar los instaladores; si falla una prueba de Windows o Linux no adjunta ninguno.
 
-Windows y Linux se publican sin esperar a macOS. Si GitHub no tiene una máquina macOS libre, cancela esa parte. Puedes relanzarla con `gh run rerun $RunId --failed --repo $Repo`, o adjuntar los instaladores de un ensayo (12.4) que haya pasado en ese mismo commit:
+Windows y Linux se publican sin esperar a macOS. Si GitHub no tiene una máquina macOS libre, cancela esa parte. Puedes relanzarla con `gh run rerun $RunId --failed --repo $Repo`, o adjuntar los instaladores de un ensayo (14.4) que haya pasado en ese mismo commit:
 
 ```powershell
 gh workflow run attach.yml --repo $Repo -f tag="v$Version" -f run=$RunId
@@ -684,7 +896,7 @@ gh workflow run attach.yml --repo $Repo -f tag="v$Version" -f run=$RunId
 
 `tag` es la versión ya publicada y `run` el número del ensayo. Si el commit no coincide, el flujo se detiene sin subir nada.
 
-**13.3 Verificar**
+**15.3 Verificar**
 
 ```powershell
 gh release view "v$Version" --repo $Repo --json tagName,isDraft,assets --jq '{tag:.tagName, draft:.isDraft, files:[.assets[].name]}'
@@ -694,22 +906,22 @@ Resultado esperado, con siete instaladores y la lista de huellas:
 
 ```json
 {
-  "tag": "v1.1.1",
+  "tag": "v1.2.1",
   "draft": false,
   "files": [
-    "OneRing-Directory-1.1.1-linux-amd64.deb",
-    "OneRing-Directory-1.1.1-linux-x86_64.AppImage",
-    "OneRing-Directory-1.1.1-mac-arm64.dmg",
-    "OneRing-Directory-1.1.1-mac-x64.dmg",
-    "OneRing-Directory-1.1.1-win-arm64.exe",
-    "OneRing-Directory-1.1.1-win-x64.exe",
-    "OneRing-Directory-1.1.1-win-x64.zip",
+    "OneRing-Directory-1.2.1-linux-amd64.deb",
+    "OneRing-Directory-1.2.1-linux-x86_64.AppImage",
+    "OneRing-Directory-1.2.1-mac-arm64.dmg",
+    "OneRing-Directory-1.2.1-mac-x64.dmg",
+    "OneRing-Directory-1.2.1-win-arm64.exe",
+    "OneRing-Directory-1.2.1-win-x64.exe",
+    "OneRing-Directory-1.2.1-win-x64.zip",
     "SHA256SUMS.txt"
   ]
 }
 ```
 
-## Fase 14. Retirar una versión
+## Fase 16. Retirar una versión
 
 Primero ocúltala, que se puede deshacer:
 
@@ -738,6 +950,8 @@ gh release delete "v$Version" --repo $Repo --cleanup-tag
 | `src/main/reports/`, `health.ts` | Reportes y revisión de seguridad | `npm run test:lab` |
 | `src/main/ad/sd.ts` | Permisos y delegación | `npm run test:lab` |
 | `src/main/approvals.ts`, `src/main/cloud/` | Aprobaciones y Microsoft 365 | `npx vitest run test/unit/cloud.test.ts` y `npm run test:cloud` |
+| `src/main/win/`, `logs.ts`, `laps.ts` | Sesión de Windows, registro de seguridad y LAPS | En Windows: `npx vitest run test/unit/win.test.ts`; contra un dominio: flujo *Windows Server* |
+| `src/main/mail.ts` | Correo | `npx vitest run test/unit/mail.test.ts` |
 | `src/main/pwsh.ts` | PowerShell | `npm run test:e2e` |
 | `src/main/web.ts`, `src/renderer/browser.ts` | Acceso desde el navegador | `npm run test:browser` |
 | `src/main/updates.ts` | Buscar e instalar versiones nuevas | `npx vitest run test/unit/updates.test.ts` y `npm run test:update` |
